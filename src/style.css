@@ -31,3 +31,4 @@ canvas { width:100%; max-width:440px; height:auto; border:1px solid var(--line);
 .flag.info { border-color:var(--blue); background:#eef5ff; }
 .custom-only { display:none; } body.custom .custom-only { display:flex; }
 @media print { .noprint,button,.btn,input[type=range],#s-sky .grid,#s-sky .row { display:none !important; } body { background:#fff; } .card { break-inside:avoid; } }
+#toast { position:fixed; left:12px; right:12px; bottom:12px; z-index:9; background:#16202a; color:#fff; padding:10px 12px; border-radius:8px; max-width:600px; margin:auto; }

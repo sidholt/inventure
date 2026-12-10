@@ -11,6 +11,7 @@ const state = { img: null, mask: openMask(), sky: 'none' }; // sky: none | photo
 const FIN_IDS = ['costPerW', 'incentivePct', 'rate', 'exportRate', 'selfCons', 'escal', 'degr', 'omPerKw', 'discount', 'years'];
 FIN_IDS.forEach((id) => ($(id).value = DEFAULT_FIN[id]));
 const num = (id) => parseFloat($(id).value);
+const msg = (t) => { const el = $('toast'); el.textContent = t; el.style.display = t ? 'block' : 'none'; clearTimeout(msg.t); if (t) msg.t = setTimeout(() => (el.style.display = 'none'), 9000); };
 
 function applyPreset() {
   const v = $('preset').value;
@@ -72,6 +73,8 @@ $('compass').onclick = async () => {
     window.removeEventListener('deviceorientationabsolute', once, true); window.removeEventListener('deviceorientation', once, true);
   };
   window.addEventListener('deviceorientationabsolute', once, true); window.addEventListener('deviceorientation', once, true);
+  const before = $('heading').value;
+  setTimeout(() => { if ($('heading').value === before) msg('Compass not available here. Read the bearing from your phone compass app and type it into "Image-top heading".'); }, 2000);
 };
 $('device').onclick = async () => {
   const base = 'http://192.168.4.1';
@@ -80,9 +83,9 @@ $('device').onclick = async () => {
     if (meta.heading != null) $('heading').value = Math.round(meta.heading);
     const blob = await (await fetch(base + '/capture.jpg')).blob();
     loadFile(new File([blob], 'device.jpg'));
-    if (meta.irradiance_wm2 != null) alert(`Device reference-cell irradiance: ${meta.irradiance_wm2.toFixed(0)} W/m²`);
+    if (meta.irradiance_wm2 != null) msg(`Device reference-cell irradiance: ${meta.irradiance_wm2.toFixed(0)} W/m²`);
   } catch (e) {
-    alert('Could not reach the SunSite device at 192.168.4.1. Join its Wi-Fi first. Note: browsers block http requests from an https page, so open this app over http (npm run serve) or upload the photo manually.');
+    msg('Could not reach the SunSite device at 192.168.4.1. Join its Wi-Fi first. Browsers (and the hosted page) block this kind of request: save the photo from the device and upload it instead, or run the app locally over http.');
   }
 };
 
@@ -223,6 +226,6 @@ function refresh() {
 let t;
 const schedule = () => { clearTimeout(t); t = setTimeout(refresh, 120); };
 document.querySelectorAll('input:not([type=file]),select').forEach((el) => el.addEventListener('input', () => { if (el.id === 'preset') applyPreset(); schedule(); }));
-$('print').onclick = () => window.print();
+$('print').onclick = () => { try { window.print(); } catch { /* blocked in sandbox */ } msg('If nothing opened, printing is blocked in this view: use your browser menu to print, or take a screenshot of the result.'); };
 applyPreset();
 $('demo').click();

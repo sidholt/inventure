@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SunSite – measured solar site survey</title>
+<meta name="claude:search" content="A solar site-survey calculator. Upload a fisheye photo of the sky taken from a roof or yard and it maps trees and buildings that block the sun, estimates yearly energy from solar panels, and gives payback, cost per kWh and a go or no-go verdict. Light card layout with sky chart, bar chart and cash-flow chart. Similar to PVWatts or Project Sunroof but using measured shading.">
 <link rel="stylesheet" href="src/style.css">
 </head>
 <body>
@@ -76,6 +77,7 @@
 <section class="card" id="s-res">
   <h2><span>4</span> Result</h2>
   <div id="verdict" class="verdict">—</div>
+  <p id="toast" class="note" style="display:none"></p>
   <div class="kpis" id="kpis"></div>
   <div class="two">
     <figure><canvas id="monthly" width="420" height="260"></canvas><figcaption>Monthly energy (kWh): measured sky vs open sky</figcaption></figure>
