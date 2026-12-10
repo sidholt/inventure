@@ -10,6 +10,10 @@ npm test             # engine tests (Node 20+, no dependencies)
 ```
 Static site, no build step, no backend: it also works hosted on any static host.
 
+## Location, states and the report
+
+Search a city (153 bundled), paste coordinates, or type an address (address lookup uses OpenStreetMap and only works when the page is allowed to reach it). The state sets starting values for electricity price, install cost, export credit and household use; the sliders override them. Sunshine comes from NREL PVWatts when reachable, otherwise a per-state average shaped by month. State figures are approximate starting values entered by hand, not fetched data: check them against EIA, NREL, your bill and real quotes. The federal residential credit is assumed 0%. "Report" produces a printable document with the equations and sources.
+
 ## Working with real photos
 - **Adaptive classifier:** Otsu threshold on the blue channel (the canopy-photography standard) so it follows exposure, plus a rule that clearly blue pixels are sky. A sensitivity slider shifts it.
 - **Lens model:** field of view (180-235 deg), equidistant or equisolid projection, mirrored or not, drag-to-fit lens circle.

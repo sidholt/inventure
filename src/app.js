@@ -1,61 +1,117 @@
-// Solaris controller: owns state, wires inputs, runs the pipeline photo -> mask -> energy -> money, renders the readout.
-import { binMap, classifySky, maskFromBits, openMask, detectCircle, skyViewFactor } from './sky.js';
-import { PRESETS, ghiFromAnnual, monthlyTemps, monthlyEnergy, bestOrientation, uncertainty } from './yield.js';
-import { DEFAULT_FIN, evaluate, verdict } from './finance.js';
-import { skyChart, monthlyBars, shadeCalendar, cashChart, rangeBar } from './charts.js';
+// Solaris controller: place -> sky -> system -> live result -> report. Owns state and wiring; the maths lives in the modules.
+import { binMap, classifySky, maskFromBits, openMask, detectCircle } from './sky.js';
+import { analyze, sensitivity, sizeForUse, DEFAULT_MONEY, verdict } from './analysis.js';
+import { skyChart, cashChart } from './charts.js';
 import { PhotoStage } from './photo.js';
 import { realisticFisheye } from './demo.js';
+import { STATES, STATE_BY_CODE } from './data/states.js';
+import { CITIES } from './data/cities.js';
+import { parseCoords, findCities, cityLabel, guessState, geocodeAddress, fetchNrel } from './geo.js';
+import { resourceFor } from './resource.js';
+import { buildReport, compassName } from './report.js';
 
 const $ = (id) => document.getElementById(id);
 const num = (id) => parseFloat($(id).value);
 const fmt = (n, d = 0) => n.toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
 const money = (n) => (n < 0 ? '-$' : '$') + fmt(Math.abs(n));
 
-const FIN_IDS = ['costPerW', 'incentivePct', 'rate', 'exportRate', 'selfCons', 'escal', 'degr', 'omPerKw', 'discount', 'years'];
-const SAVED = ['siteName', 'preset', 'lat', 'lon', 'ghiAnnual', 'tilt', 'azimuth', 'kwp', 'sysEff', 'fov', 'proj', 'mirror', ...FIN_IDS];
-const STORE_KEY = 'solaris.v2';
+const STORE_KEY = 'solaris.v3';
+const SLIDER_FMT = {
+  heading: (v) => `${compassName(v)} ${v}°`, sens: (v) => (v > 0 ? `+${v}` : `${v}`), cr: (v) => `${Math.round(v * 100)}%`, brush: (v) => `${v} px`,
+  kwp: (v) => `${(+v).toFixed(1)} kW`, tilt: (v) => `${v}°`, azimuth: (v) => `${compassName(v)} ${v}°`,
+  priceCents: (v) => `${(+v).toFixed(1)}¢ per kWh`, costPerW: (v) => `$${(+v).toFixed(2)} per W`, incentivePct: (v) => `${v}%`,
+  annualUse: (v) => `${fmt(+v)} kWh`, exportPct: (v) => `${v}%`, usedAtHome: (v) => `${v}%`, escal: (v) => `${(+v).toFixed(1)}% a year`,
+};
+const STATE_DEFAULT_IDS = { priceCents: (s) => s.rate, costPerW: (s) => s.cost, exportPct: (s) => s.export, annualUse: (s) => s.use };
+const PERSIST = ['heading', 'fov', 'proj', 'mirror', 'kwp', 'tilt', 'azimuth', 'priceCents', 'costPerW', 'incentivePct', 'annualUse', 'exportPct', 'usedAtHome', 'escal'];
 
 const state = {
-  img: null,            // {canvas, data, w, h}
-  geo: { cx: 0, cy: 0, r: 1 },
-  overrides: null,      // Uint8Array w*h: 1 sky, 2 obstruction (hand-painted)
-  eff: null, map: null, cls: null,
-  mask: openMask(),
-  source: 'none',       // none | photo | demo | sample
-  sourceLabel: '',
-  headingTouched: false,
+  loc: null,            // {lat, lon, state, label, source}
+  nrel: null,           // live monthly sunshine when the network allows it
+  touched: new Set(),   // money sliders the user has moved (kept when the state changes)
+  img: null, geo: { cx: 0, cy: 0, r: 1 }, overrides: null, eff: null, map: null, cls: null,
+  mask: openMask(), source: 'none', sourceLabel: '', headingTouched: false,
+  last: null,           // last analysis context
 };
 
-// ------------------------------------------------------------------ messages
+// ------------------------------------------------------------------ small helpers
 let toastTimer;
 function toast(text) {
   const el = $('toast'); el.textContent = text; el.hidden = !text;
   clearTimeout(toastTimer); if (text) toastTimer = setTimeout(() => (el.hidden = true), 9000);
 }
+const timers = {};
+function schedule(fn, ms) { clearTimeout(timers[fn.name]); timers[fn.name] = setTimeout(fn, ms); }
 
-// ------------------------------------------------------------------ persistence (best effort)
-function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(Object.fromEntries(SAVED.map((id) => [id, $(id).value])))); } catch { /* sandboxed */ } }
+function showOutput(id) { const o = $('o-' + id); if (o) o.textContent = SLIDER_FMT[id] ? SLIDER_FMT[id](num(id)) : ''; }
+function setSlider(id, value) { $(id).value = value; showOutput(id); }
+
+function save() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      v: Object.fromEntries(PERSIST.map((id) => [id, $(id).value])), loc: state.loc, touched: [...state.touched],
+    }));
+  } catch { /* storage may be unavailable */ }
+}
 function restore() {
-  try { const s = JSON.parse(localStorage.getItem(STORE_KEY) || '{}'); for (const id of SAVED) if (s[id] != null && $(id)) $(id).value = s[id]; } catch { /* ignore */ }
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); if (!s) return null;
+    for (const id of PERSIST) if (s.v?.[id] != null) $(id).value = s.v[id];
+    state.touched = new Set(s.touched || []);
+    return s.loc;
+  } catch { return null; }
 }
 
-// ------------------------------------------------------------------ site model
-function applyPreset() {
-  const v = $('preset').value;
-  document.body.classList.toggle('custom', v === 'custom');
-  if (v !== 'custom') { $('lat').value = PRESETS[v].lat; $('lon').value = PRESETS[v].lon; }
+// ------------------------------------------------------------------ location
+function stateRow() { return STATE_BY_CODE[state.loc?.state] ?? STATE_BY_CODE.GA; }
+
+function applyStateDefaults(force = false) {
+  const st = stateRow();
+  for (const [id, pick] of Object.entries(STATE_DEFAULT_IDS)) if (force || !state.touched.has(id)) setSlider(id, pick(st));
+  if (force) state.touched.clear();
 }
-function siteModel() {
-  const v = $('preset').value, lat = num('lat'), lon = num('lon');
-  if (v !== 'custom') { const p = PRESETS[v]; return { lat, lon, ghi: p.ghi, temps: monthlyTemps(lat, p.tAnnual, p.tAmp) }; }
-  return { lat, lon, ghi: ghiFromAnnual(lat, lon, num('ghiAnnual')), temps: monthlyTemps(lat, 15, 10) };
+
+function setLocation(loc) {
+  state.loc = loc; state.nrel = null;
+  $('state').value = loc.state;
+  $('placeChip').textContent = `${loc.label} · ${loc.lat.toFixed(3)}, ${loc.lon.toFixed(3)}`;
+  applyStateDefaults();
+  save(); recompute();
+  fetchNrel(loc.lat, loc.lon).then((n) => { if (state.loc === loc) { state.nrel = n; recompute(); } }).catch(() => { /* offline or blocked: keep the state estimate */ });
 }
+
+async function locate(q) {
+  q = q.trim(); if (!q) return;
+  const c = parseCoords(q);
+  if (c) return setLocation({ ...c, state: guessState(c.lat, c.lon), label: 'Coordinates', source: 'coordinates entered' });
+  const hits = findCities(q, 1);
+  if (hits.length && !/\d/.test(q)) { const h = hits[0]; return setLocation({ lat: h.lat, lon: h.lon, state: h.state, label: cityLabel(h), source: 'city list' }); }
+  toast('Looking up address...');
+  try { const g = await geocodeAddress(q); toast(''); setLocation({ ...g, source: 'address search (OpenStreetMap)' }); }
+  catch { toast("Couldn't look up that address from here. Pick a city, or paste coordinates (in Google Maps, right-click the spot and copy the numbers)."); }
+}
+
+$('searchForm').addEventListener('submit', (e) => { e.preventDefault(); locate($('q').value); });
+$('gps').onclick = () => {
+  if (!navigator.geolocation) return toast('Location is not available here. Search a city or paste coordinates.');
+  navigator.geolocation.getCurrentPosition(
+    (p) => setLocation({ lat: p.coords.latitude, lon: p.coords.longitude, state: guessState(p.coords.latitude, p.coords.longitude), label: 'My location', source: 'device location' }),
+    () => toast('Location is not available here. Search a city or paste coordinates.'), { timeout: 8000 });
+};
+$('state').innerHTML = STATES.map((s) => `<option value="${s.code}">${s.name}</option>`).join('');
+$('cityList').innerHTML = CITIES.map((c) => `<option value="${cityLabel(c)}"></option>`).join('');
+$('state').onchange = () => { state.loc = { ...state.loc, state: $('state').value }; applyStateDefaults(); save(); recompute(); };
+$('stateDefaults').onclick = () => { applyStateDefaults(true); save(); recompute(); };
+
+// ------------------------------------------------------------------ inputs -> model
+const money_ = () => ({
+  ...DEFAULT_MONEY, costPerW: num('costPerW'), incentivePct: num('incentivePct'), priceCents: num('priceCents'), exportPct: num('exportPct'),
+  usedAtHome: num('usedAtHome') / 100, annualUse: num('annualUse'), escal: num('escal') / 100, sysEff: 0.84,
+});
+const siteModel = () => ({ lat: state.loc.lat, lon: state.loc.lon, ...resourceFor(state.loc.state, state.loc.lat, state.loc.lon, state.nrel) });
+const lensOpts = () => ({ ...state.geo, heading: num('heading') || 0, projection: $('proj').value, fov: num('fov'), mirror: $('mirror').value === '1' });
 
 // ------------------------------------------------------------------ photo pipeline
-const lensOpts = () => ({
-  ...state.geo, heading: num('heading') || 0, projection: $('proj').value, fov: num('fov'), mirror: $('mirror').value === '1',
-});
-
 /** Heavy step: pixel->bin map and classification. Run when geometry, lens or threshold change (debounced). */
 function rebuild() {
   const im = state.img;
@@ -72,101 +128,63 @@ function rebuild() {
   recompute();
 }
 
-/** Light step: bits -> sky mask -> energy -> money -> DOM. */
+/** Light step: mask -> analysis -> DOM. */
 function recompute() {
-  const im = state.img, site = siteModel();
-  const panel = { tilt: num('tilt'), az: num('azimuth') }, kWp = num('kwp');
+  if (!state.loc) return;
+  const im = state.img;
   let quality = null;
   if (im && state.eff) {
     state.mask = maskFromBits(state.eff, im.w, im.h, { map: state.map });
-    quality = state.cls && {
-      ...state.cls, unknownFrac: state.mask.unknownFrac,
-      clipped: state.geo.cx - state.geo.r < -2 || state.geo.cy - state.geo.r < -2 || state.geo.cx + state.geo.r > im.w + 2 || state.geo.cy + state.geo.r > im.h + 2,
-    };
+    const g = state.geo;
+    quality = { ...state.cls, clipped: g.cx - g.r < -2 || g.cy - g.r < -2 || g.cx + g.r > im.w + 2 || g.cy + g.r > im.h + 2 };
   } else state.mask = openMask();
   const measured = state.source === 'photo' || state.source === 'sample';
+  const m = money_(), site = siteModel(), kWp = num('kwp');
+  const p = { site, mask: state.mask, measured, tilt: num('tilt'), azimuth: num('azimuth'), kWp, sysEff: m.sysEff, money: m };
+  const r = analyze(p);
 
-  const common = { ...site, tilt: panel.tilt, azimuth: panel.az, kWp, sysEff: num('sysEff') };
-  const shaded = monthlyEnergy({ ...common, mask: state.mask }), open = monthlyEnergy(common);
-  const loss = 1 - shaded.annual / open.annual, svf = skyViewFactor(state.mask);
-  const sigma = uncertainty(measured), p50kwh = shaded.annual, p90kwh = p50kwh * (1 - 1.2816 * sigma);
-  const f = Object.fromEntries(FIN_IDS.map((id) => [id, num(id)]));
-  Object.assign(f, { omInflation: DEFAULT_FIN.omInflation, invYear: DEFAULT_FIN.invYear, invCostPerW: DEFAULT_FIN.invCostPerW });
-  const e50 = evaluate(kWp, p50kwh, f), e90 = evaluate(kWp, p90kwh, f);
-
-  // advice
   const flags = [];
-  if (!measured && state.source !== 'demo') flags.push({ level: 'warn', text: 'No sky photo: shading is assumed zero and the P90 range is wider. Add a photo to tighten it.' });
-  if (state.source === 'demo') flags.push({ level: 'warn', text: 'This result uses the simulated demo sky, not a measurement.' });
-  if (measured && loss > 0.25) flags.push({ level: 'block', text: `Shading costs ${(loss * 100).toFixed(0)}% of the energy. Look at another roof face, tree work or module-level power electronics before committing.` });
-  if (f.selfCons < 0.4) flags.push({ level: 'warn', text: 'Low self-consumption: the value rests on the export rate. Confirm the utility buyback terms.' });
-  const best = bestOrientation({ ...common, mask: state.mask }), gain = best.annual / shaded.annual - 1;
-  const sug = $('suggest');
-  if (gain > 0.03) {
-    sug.hidden = false;
-    sug.innerHTML = `<span>With this sky, <b>${best.tilt}° tilt facing ${best.azimuth}°</b> would yield <b>${(gain * 100).toFixed(1)}% more</b> than the current ${panel.tilt}° / ${panel.az}°.</span><button type="button" class="mini" id="applyBest">Apply</button>`;
-    $('applyBest').onclick = () => { $('tilt').value = best.tilt; $('azimuth').value = best.azimuth; save(); recompute(); };
-  } else sug.hidden = true;
-  flags.push({ level: 'info', text: 'Confirm roof structure, main panel capacity, utility interconnection and local permit or HOA rules before quoting.' });
-  const v = verdict(e50, e90, flags);
-
-  render({ site, panel, kWp, f, shaded, open, loss, svf, sigma, p50kwh, p90kwh, e50, e90, flags, v, quality, measured });
+  if (state.source === 'demo') flags.push({ level: 'warn', text: 'Simulated sky. Add a real photo for a real result.' });
+  if (state.source === 'none') flags.push({ level: 'warn', text: 'No sky photo, so shading is assumed to be zero.' });
+  if (measured && r.loss > 0.25) flags.push({ level: 'block', text: `Shading costs ${(r.loss * 100).toFixed(0)}% of the energy. Try another spot, tree work or module-level electronics.` });
+  const v = verdict(r.e50, r.e90, flags);
+  state.last = { p, r, v, flags, quality, measured, site, m };
+  render();
 }
 
-function render(r) {
-  const vs = { GO: 'go', MAYBE: 'maybe', 'NO-GO': 'stop' }[r.v.label];
-  $('vWord').textContent = r.v.label; $('vReason').textContent = r.v.reason;
-  $('verdict').dataset.state = vs;
-  $('vNpv50').textContent = money(r.e50.npv); $('vNpv90').textContent = money(r.e90.npv);
-  $('roSite').textContent = $('siteName').value;
-  const sv = $('sumVerdict'); sv.textContent = r.v.label; sv.dataset.state = vs;
-  $('sumKwh').textContent = `${fmt(r.p50kwh)} kWh/yr`;
-  $('sumPay').textContent = r.e50.payback == null ? `payback over ${r.f.years} yr` : `${r.e50.payback.toFixed(1)} yr payback`;
-
-  $('rangeBar').innerHTML = rangeBar(r.open.annual, r.p50kwh, r.p90kwh);
-  const row = (label, value, sub) => `<tr><th scope="row">${label}</th><td>${value}${sub ? `<span class="sub">${sub}</span>` : ''}</td></tr>`;
-  const pay = (e) => (e.payback == null ? `over ${r.f.years} yr` : `${e.payback.toFixed(1)} yr`);
-  $('ledger').innerHTML = [
-    '<tr class="grp"><th colspan="2">Energy</th></tr>',
-    row('Year one, expected (P50)', `${fmt(r.p50kwh)} kWh`, `±${(r.sigma * 100).toFixed(0)}% one sigma`),
-    row('Year one, conservative (P90)', `${fmt(r.p90kwh)} kWh`),
-    row('Specific yield', `${fmt(r.p50kwh / r.kWp)} kWh/kW`),
-    row('Shading loss', `${(r.loss * 100).toFixed(1)}%`, `sky view ${(r.svf * 100).toFixed(0)}%`),
-    '<tr class="grp"><th colspan="2">Economics</th></tr>',
-    row('Net up-front cost', money(r.e50.capex)),
-    row('Payback at P50', pay(r.e50), `at P90: ${pay(r.e90)}`),
-    row(`NPV at ${(r.f.discount * 100).toFixed(1)}%`, money(r.e50.npv)),
-    row('IRR', r.e50.irr == null ? 'n/a' : `${(r.e50.irr * 100).toFixed(1)}%`),
-    row('Cost of energy, levelised', `$${r.e50.lcoe.toFixed(3)}/kWh`, `retail $${r.f.rate.toFixed(3)}`),
-    row(`${r.f.years}-year net savings`, money(r.e50.netSavings)),
-  ].join('');
-  $('monthly').innerHTML = monthlyBars(r.open.monthly, r.shaded.monthly);
-  $('calendar').innerHTML = shadeCalendar(state.mask, r.site.lat, r.site.lon);
+function render() {
+  const { p, r, v, flags, quality, measured, m } = state.last, st = stateRow();
+  const vs = { GO: 'go', MAYBE: 'maybe', 'NO-GO': 'stop' }[v.label];
+  $('vWord').textContent = v.label; $('vReason').textContent = v.reason; $('verdict').dataset.state = vs;
+  $('sumVerdict').textContent = v.label; $('sumVerdict').dataset.state = vs;
+  const pay = r.e50.payback == null ? `${m.years}+ yr` : `${r.e50.payback.toFixed(1)} yr`;
+  $('sumKwh').textContent = `${fmt(r.p50)} kWh/yr`; $('sumPay').textContent = `${pay} payback`;
+  $('stKwh').innerHTML = `${fmt(r.p50)}<small>kWh</small>`;
+  $('stPay').innerHTML = r.e50.payback == null ? `${m.years}+<small>years</small>` : `${r.e50.payback.toFixed(1)}<small>years</small>`;
+  $('stSave').textContent = money(r.e50.netSavings);
+  $('stCover').innerHTML = `${Math.round(r.coverage * 100)}<small>%</small>`;
   $('cash').innerHTML = cashChart(r.e50.cum, r.e90.cum, r.e50.payback, r.e90.payback);
-  $('flags').innerHTML = r.flags.map((x) => `<div class="flag ${x.level === 'info' ? '' : 'warn'}">${x.text}</div>`).join('');
+  $('flags').innerHTML = flags.map((f) => `<div class="flag">${f.text}</div>`).join('');
 
-  const sc = skyChart({ mask: state.mask, lat: r.site.lat, lon: r.site.lon, panel: r.panel });
+  const sc = skyChart({ mask: state.mask, lat: p.site.lat, lon: p.site.lon, panel: { tilt: p.tilt, az: p.azimuth } });
   $('skyWrap').innerHTML = sc.svg; skyPoints = sc;
-  $('sensOut').textContent = state.cls ? `Automatic (Otsu ${state.cls.otsu}), offset ${num('sens') > 0 ? '+' : ''}${num('sens')}` : 'Automatic';
-  $('sourceName').textContent = state.sourceLabel;
   $('photoEmpty').hidden = !!state.img;
-  $('tint').parentElement.style.visibility = state.img ? 'visible' : 'hidden';
-  renderChecks(r);
-}
+  $('resSource').textContent = `Sunshine: ${p.site.source}`;
+  void st;
 
-function renderChecks(r) {
-  const c = [], q = r.quality, add = (level, title, text) => c.push(`<div class="check ${level}"><b>${{ ok: 'OK', warn: 'Check', fail: 'Fix' }[level]}</b><span><strong>${title}</strong> ${text}</span></div>`);
-  if (state.source === 'demo') add('warn', 'Simulated sky.', 'The demo image is generated, so nothing here is a measurement.');
-  if (state.source === 'sample') add('warn', 'Forest canopy sample.', 'A real hemispherical photo (S.B. Weiss, CC BY 2.5, via Wikimedia Commons), not a roof. Heading and lens are assumed.');
-  if (!q) { add('warn', 'No photo.', 'Shading is assumed zero.'); $('checks').innerHTML = c.join(''); return; }
-  add(q.clipped ? 'fail' : 'ok', 'Lens circle', q.clipped ? 'extends past the frame, so the horizon on that side is cut off. Move the circle inside the photo or retake it with the lens centred.' : 'fits inside the frame.');
-  if (q.uniform) add('warn', 'Sky and obstructions', 'could not be told apart. The photo is treated as all sky (bright) or all blocked (dark). Paint corrections or retake it.');
-  else add(q.separability >= 0.6 ? 'ok' : 'warn', 'Sky and obstructions', q.separability >= 0.6 ? `separate cleanly (${(q.separability * 100).toFixed(0)}%).` : `overlap in brightness (${(q.separability * 100).toFixed(0)}%). Review the red tint and paint corrections.`);
-  if (q.saturated > 0.12) add('warn', 'Exposure', `${(q.saturated * 100).toFixed(0)}% of the sky is blown out. Glare enlarges the sky; retake with lower exposure or shade the sun.`);
-  if (state.source === 'photo' && !state.headingTouched) add('warn', 'Heading', 'has not been set. Every azimuth depends on which way the top of the photo points.');
-  if (state.source === 'photo' && num('fov') === 180) add('warn', 'Lens field of view', 'is set to 180°. Many clip-on lenses are wider; check the spec.');
-  if (state.overrides) { let n = 0; const ov = state.overrides; for (let k = 0; k < ov.length; k++) if (ov[k]) n++; if (n) add('ok', 'Corrections', `${(n / (Math.PI * state.geo.r ** 2) * 100).toFixed(1)}% of the lens area was hand-marked.`); }
-  $('checks').innerHTML = c.join('');
+  const best = $('bestAngle');
+  if (r.bestGain > 0.01) { best.hidden = false; best.textContent = `Use best angle (+${(r.bestGain * 100).toFixed(1)}%)`; } else best.hidden = true;
+
+  const issues = [];
+  if (state.sourceLabel) issues.push(`<span class="issue good">${state.sourceLabel}</span>`);
+  if (measured || state.source === 'demo') issues.push(`<span class="issue good">Shading loss ${(r.loss * 100).toFixed(1)}%</span>`);
+  if (quality?.clipped) issues.push('<span class="issue">Lens circle is cut off by the frame</span>');
+  if (quality?.uniform) issues.push('<span class="issue">Sky and obstructions look alike</span>');
+  else if (quality && quality.separability < 0.5) issues.push('<span class="issue">Sky is hard to separate: paint corrections</span>');
+  if (quality && quality.saturated > 0.12) issues.push('<span class="issue">Over-exposed photo</span>');
+  if (state.source === 'photo' && !state.headingTouched) issues.push('<span class="issue">Set which way the top of the photo points</span>');
+  $('issues').innerHTML = issues.join('');
+  void measured;
 }
 
 // ------------------------------------------------------------------ sky chart hover
@@ -177,7 +195,7 @@ function skyHover(e) {
   const svg = $('skyWrap').querySelector('svg'); if (!svg || !skyPoints) return;
   const b = svg.getBoundingClientRect(), k = skyPoints.size / b.width, x = (e.clientX - b.left) * k, y = (e.clientY - b.top) * k;
   let best = null, bd = 16;
-  for (const p of skyPoints.points) { const d = Math.hypot(p.x - x, p.y - y); if (d < bd) { bd = d; best = p; } }
+  for (const q of skyPoints.points) { const d = Math.hypot(q.x - x, q.y - y); if (d < bd) { bd = d; best = q; } }
   svg.querySelector('.sc-focus')?.remove();
   if (!best) return;
   svg.insertAdjacentHTML('beforeend', `<circle class="sc-focus" cx="${best.x.toFixed(1)}" cy="${best.y.toFixed(1)}" r="8"/>`);
@@ -192,7 +210,7 @@ function toCanvas(drawable, w, h) {
   return c;
 }
 function useCanvas(c, source, label) {
-  const g = c.getContext('2d', { willReadFrequently: true }), d = g.getImageData(0, 0, c.width, c.height);
+  const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
   state.img = { canvas: c, data: d.data, w: c.width, h: c.height };
   state.overrides = new Uint8Array(c.width * c.height);
   state.source = source; state.sourceLabel = label;
@@ -200,18 +218,18 @@ function useCanvas(c, source, label) {
   stage.setImage(c);
   rebuild();
 }
-function syncCircleSlider() { if (state.img) $('cr').value = state.geo.r / Math.min(state.img.w, state.img.h); }
+function syncCircleSlider() { if (state.img) setSlider('cr', state.geo.r / Math.min(state.img.w, state.img.h)); }
+function resetLens() { setSlider('heading', 0); $('fov').value = '180'; $('proj').value = 'equidistant'; $('mirror').value = '1'; state.headingTouched = true; }
 
 function loadFile(file) {
   const url = URL.createObjectURL(file), im = new Image();
-  im.onload = () => { state.headingTouched = false; useCanvas(toCanvas(im, im.naturalWidth, im.naturalHeight), 'photo', file.name || 'photo'); URL.revokeObjectURL(url); };
+  im.onload = () => { state.headingTouched = false; useCanvas(toCanvas(im, im.naturalWidth, im.naturalHeight), 'photo', 'Your photo'); URL.revokeObjectURL(url); };
   im.onerror = () => { toast('That file could not be read as an image. Try a JPEG or PNG.'); URL.revokeObjectURL(url); };
   im.src = url;
 }
-function resetLens() { $('heading').value = 0; $('fov').value = '180'; $('proj').value = 'equidistant'; $('mirror').value = '1'; state.headingTouched = true; }
 function loadSample() {
   const im = new Image();
-  im.onload = () => { resetLens(); useCanvas(toCanvas(im, im.naturalWidth, im.naturalHeight), 'sample', 'Real sample: redwood canopy'); };
+  im.onload = () => { resetLens(); useCanvas(toCanvas(im, im.naturalWidth, im.naturalHeight), 'sample', 'Real photo: redwood canopy (S.B. Weiss, CC BY 2.5)'); };
   im.onerror = () => toast('The sample photo could not be loaded.');
   im.src = 'assets/sample-canopy.png';
 }
@@ -223,8 +241,7 @@ function loadDemo() {
   ], { skyLevel: 215, seed: 7, noise: 6 });
   const c = document.createElement('canvas'); c.width = img.w; c.height = img.h;
   c.getContext('2d').putImageData(new ImageData(img.data, img.w, img.h), 0, 0);
-  resetLens();
-  useCanvas(c, 'demo', 'Demo sky (simulated)');
+  resetLens(); useCanvas(c, 'demo', 'Demo sky (simulated)');
 }
 
 // ------------------------------------------------------------------ stage + tools
@@ -233,15 +250,9 @@ const stage = new PhotoStage($('photo'), {
   onPaint() { schedule(recompute, 160); },
   onPaintEnd() { recompute(); },
 });
-const HINTS = {
-  circle: 'Drag the photo to centre the circle on the lens image, drag the white dot (or scroll) to resize. The white edge should sit on the edge of the lens image.',
-  obstruct: 'Paint over anything that blocks the sun but was read as sky: bright walls, glare, pale roofs. Red shows what counts as obstruction.',
-  sky: 'Paint over sky that was read as obstruction: dark cloud, haze, or thin branches you want treated as open.',
-};
 function setTool(t) {
   stage.tool = t; stage.draw();
   document.querySelectorAll('.tool[data-tool]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === t)));
-  $('toolHint').textContent = HINTS[t];
 }
 document.querySelectorAll('.tool[data-tool]').forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
 $('clearMarks').onclick = () => { if (state.overrides) { state.overrides.fill(0); rebuild(); } };
@@ -253,52 +264,78 @@ $('cr').oninput = (e) => {
   state.geo = { ...state.geo, r: +e.target.value * Math.min(state.img.w, state.img.h) };
   stage.geo = state.geo; stage.draw(); schedule(rebuild, 140);
 };
-
 $('file').onchange = (e) => { if (e.target.files[0]) loadFile(e.target.files[0]); e.target.value = ''; };
 $('sample').onclick = loadSample; $('demo').onclick = loadDemo;
-$('open').onclick = () => { state.img = null; state.eff = null; state.cls = null; state.source = 'none'; state.sourceLabel = 'No photo'; stage.img = null; stage.draw(); rebuild(); };
+$('open').onclick = () => { state.img = null; state.eff = null; state.cls = null; state.source = 'none'; state.sourceLabel = ''; stage.img = null; stage.draw(); rebuild(); };
 ['dragover', 'drop'].forEach((ev) => $('photo').parentElement.addEventListener(ev, (e) => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]); }));
-
 $('compass').onclick = async () => {
   try { if (window.DeviceOrientationEvent?.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch { /* ignore */ }
   const before = $('heading').value;
   const once = (e) => {
     const h = e.webkitCompassHeading ?? (e.absolute && e.alpha != null ? (360 - e.alpha) % 360 : null);
-    if (h != null) { $('heading').value = Math.round(h); state.headingTouched = true; schedule(rebuild, 60); }
+    if (h != null) { setSlider('heading', Math.round(h) % 360); state.headingTouched = true; schedule(rebuild, 60); }
     window.removeEventListener('deviceorientationabsolute', once, true); window.removeEventListener('deviceorientation', once, true);
   };
   window.addEventListener('deviceorientationabsolute', once, true); window.addEventListener('deviceorientation', once, true);
-  setTimeout(() => { if ($('heading').value === before) toast('Compass not available here. Read the bearing from your phone compass and type it into Image-top heading.'); }, 2000);
+  setTimeout(() => { if ($('heading').value === before) toast('Compass not available here. Read the bearing from your phone and set the slider.'); }, 2000);
 };
 
-// ------------------------------------------------------------------ generic wiring
-const timers = {};
-function schedule(fn, ms) { clearTimeout(timers[fn.name]); timers[fn.name] = setTimeout(fn, ms); }
+// ------------------------------------------------------------------ sliders and quick actions
 const LENS_IDS = new Set(['heading', 'fov', 'proj', 'mirror', 'sens']);
-document.querySelectorAll('input:not([type=file]):not([type=checkbox]):not(#cr):not(#brush),select').forEach((el) => {
+document.querySelectorAll('input[type=range]:not(#cr):not(#brush), select#fov, select#proj, select#mirror').forEach((el) => {
   el.addEventListener('input', () => {
-    if (el.id === 'preset') applyPreset();
+    showOutput(el.id);
+    if (STATE_DEFAULT_IDS[el.id]) state.touched.add(el.id);
     if (el.id === 'heading') state.headingTouched = true;
     if (el.id === 'heading' || el.id === 'fov') { stage.heading = num('heading') || 0; stage.draw(); }
     save();
-    schedule(LENS_IDS.has(el.id) ? rebuild : recompute, 120);
+    schedule(LENS_IDS.has(el.id) ? rebuild : recompute, LENS_IDS.has(el.id) ? 120 : 30);
   });
 });
+$('matchUse').onclick = () => {
+  if (!state.last) return;
+  const kw = Math.min(20, Math.max(1, sizeForUse(num('annualUse'), state.last.r.specificYield, 1)));
+  setSlider('kwp', Math.round(kw * 10) / 10); save(); recompute();
+};
+$('bestAngle').onclick = () => {
+  const b = state.last?.r.best; if (!b) return;
+  setSlider('tilt', b.tilt); setSlider('azimuth', b.azimuth); save(); recompute();
+};
 
-document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => setView(b.dataset.view)));
-$('summary').onclick = () => setView('result');
-function setView(v) {
-  document.body.dataset.view = v;
-  document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === v)));
-  window.scrollTo(0, 0);
-  if (v === 'survey') requestAnimationFrame(() => { stage.fit(); stage.draw(); });
+// ------------------------------------------------------------------ report
+function photoSnapshot() {
+  if (!state.img) return null;
+  const c = document.createElement('canvas'); c.width = state.img.w; c.height = state.img.h;
+  const g = c.getContext('2d'); g.drawImage(state.img.canvas, 0, 0);
+  if (stage.overlay) g.drawImage(stage.overlay, 0, 0);
+  return c.toDataURL('image/jpeg', 0.82);
 }
-$('print').onclick = () => { try { window.print(); } catch { /* blocked in sandbox */ } toast('If nothing opened, printing is blocked in this view. Use the browser menu to print, or take a screenshot.'); };
+function openReport() {
+  if (!state.last) return;
+  const { p, r, v, flags, measured, m, site } = state.last;
+  const sens = sensitivity(p, r);
+  const lens = `${num('fov')}° ${$('proj').value}${$('mirror').value === '0' ? ', mirrored' : ''}`;
+  $('reportDoc').innerHTML = buildReport({
+    r, v, flags, measured, money: m, site, sens, lens, touched: state.touched, loc: state.loc, state: stateRow(),
+    panel: { tilt: p.tilt, az: p.azimuth }, kWp: p.kWp, photoUrl: photoSnapshot(),
+    skySvg: skyChart({ mask: state.mask, lat: site.lat, lon: site.lon, panel: { tilt: p.tilt, az: p.azimuth } }).svg,
+    date: new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }),
+    sourceLabel: state.sourceLabel || 'no photo',
+  });
+  document.body.dataset.view = 'report'; window.scrollTo(0, 0);
+}
+function closeReport() { document.body.dataset.view = 'plan'; window.scrollTo(0, 0); requestAnimationFrame(() => { stage.fit(); stage.draw(); }); }
+$('openReport').onclick = openReport; $('openReport2').onclick = openReport; $('backPlan').onclick = closeReport;
+$('summary').onclick = () => $('readout').scrollIntoView({ behavior: 'smooth' });
+$('print').onclick = () => { try { window.print(); } catch { /* blocked in a sandbox */ } toast('If nothing opened, printing is blocked in this view. Use your browser menu, or take a screenshot.'); };
 window.addEventListener('resize', () => { stage.fit(); stage.draw(); });
 
 // ------------------------------------------------------------------ boot
-FIN_IDS.forEach((id) => ($(id).value = DEFAULT_FIN[id]));
-restore();
-applyPreset();
+const saved = restore();
+for (const id of Object.keys(SLIDER_FMT)) if ($(id)) showOutput(id);
 setTool('circle');
+const atlanta = CITIES.find((c) => c.name === 'Atlanta');
+const start = saved || { lat: atlanta.lat, lon: atlanta.lon, state: 'GA', label: 'Atlanta, GA', source: 'city list' };
+$('state').value = start.state;
+setLocation(start);
 loadDemo();
