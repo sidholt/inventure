@@ -1,4 +1,4 @@
-// SunSite controller: owns state, wires inputs, runs the pipeline photo -> mask -> energy -> money, renders the readout.
+// Solaris controller: owns state, wires inputs, runs the pipeline photo -> mask -> energy -> money, renders the readout.
 import { binMap, classifySky, maskFromBits, openMask, detectCircle, skyViewFactor } from './sky.js';
 import { PRESETS, ghiFromAnnual, monthlyTemps, monthlyEnergy, bestOrientation, uncertainty } from './yield.js';
 import { DEFAULT_FIN, evaluate, verdict } from './finance.js';
@@ -13,7 +13,7 @@ const money = (n) => (n < 0 ? '-$' : '$') + fmt(Math.abs(n));
 
 const FIN_IDS = ['costPerW', 'incentivePct', 'rate', 'exportRate', 'selfCons', 'escal', 'degr', 'omPerKw', 'discount', 'years'];
 const SAVED = ['siteName', 'preset', 'lat', 'lon', 'ghiAnnual', 'tilt', 'azimuth', 'kwp', 'sysEff', 'fov', 'proj', 'mirror', ...FIN_IDS];
-const STORE_KEY = 'sunsite.v2';
+const STORE_KEY = 'solaris.v2';
 
 const state = {
   img: null,            // {canvas, data, w, h}

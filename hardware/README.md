@@ -1,4 +1,4 @@
-# SunSite survey puck – hardware guide
+# Solaris survey puck – hardware guide
 
 Goal: one 5-minute visit that captures (1) the real sky obstruction profile, (2) compass heading and roof tilt,
 (3) a spot irradiance reading. The web app turns that into a yield range and a verdict.
@@ -32,7 +32,7 @@ Mechanics that matter more than the electronics:
 - Shoot when the sky is **overcast or at dawn/dusk** if you can: direct sun saturates the sensor and confuses sky vs. cloud. HDR (two exposures) is a good v2 feature.
 
 Firmware: `hardware/firmware/sitesurvey/sitesurvey.ino` (**untested on hardware**; check pin numbers against your board revision).
-The puck creates a Wi-Fi AP `SunSite`; the app's *Import from SunSite device* button calls `/meta.json` and `/capture.jpg`.
+The puck creates a Wi-Fi AP `Solaris`; the app's *Import from Solaris device* button calls `/meta.json` and `/capture.jpg`.
 Browsers block http calls from https pages, so run the app over http (`npm run serve`) or download the photo and upload it.
 
 ### Phase 2 – only if Phase 1 wins

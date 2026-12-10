@@ -1,7 +1,7 @@
-// SunSite survey puck firmware  -- UNTESTED on hardware; written against the BOM in hardware/README.md.
+// Solaris survey puck firmware  -- UNTESTED on hardware; written against the BOM in hardware/README.md.
 // Board: Seeed XIAO ESP32S3 Sense (OV2640 camera). I2C: SDA=GPIO5 (D4), SCL=GPIO6 (D5).
 // Libraries: Adafruit BNO055, Adafruit ADS1X15, Adafruit Unified Sensor, esp32 core (esp_camera, WiFi, WebServer).
-// Behaviour: boots as Wi-Fi AP "SunSite" (pw below). GET /meta.json -> heading/tilt/irradiance. GET /capture.jpg -> sky photo.
+// Behaviour: boots as Wi-Fi AP "Solaris" (pw below). GET /meta.json -> heading/tilt/irradiance. GET /capture.jpg -> sky photo.
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Wire.h>
@@ -13,7 +13,7 @@
 const float SHUNT_OHMS   = 0.10f;   // precision shunt across the reference cell
 const float CELL_ISC_STC = 0.200f;  // amps short-circuit at 1000 W/m2 for YOUR cell (measure vs. a reference)
 const float IRR_CAL      = 1.00f;   // multiply to match a calibrated pyranometer / reference cell
-const char* AP_SSID = "SunSite";
+const char* AP_SSID = "Solaris";
 const char* AP_PASS = "sunshine1";
 
 WebServer server(80);

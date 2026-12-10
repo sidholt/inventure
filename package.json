@@ -1,5 +1,5 @@
 {
-  "name": "sunsite",
+  "name": "solaris",
   "version": "0.1.0",
   "description": "Measured-not-modeled solar site survey: fisheye sky photo -> shading -> yield -> ROI verdict",
   "type": "module",

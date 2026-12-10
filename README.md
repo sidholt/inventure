@@ -1,4 +1,4 @@
-# SunSite
+# Solaris
 
 Measured-not-modeled solar site survey. A fisheye sky photo (phone + clip-on lens, or the DIY puck in `hardware/`)
 becomes a measured shading profile → hourly-ish plane-of-array yield → cash flows → **P50/P90 yield, payback range and a GO / MAYBE / NO-GO**.
