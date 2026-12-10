@@ -4,7 +4,7 @@
   "description": "Measured-not-modeled solar site survey: fisheye sky photo -> shading -> yield -> ROI verdict",
   "type": "module",
   "scripts": {
-    "test": "node --test",
+    "test": "node --test test/*.test.js",
     "serve": "python3 -m http.server 8080"
   },
   "license": "MIT"

@@ -46,6 +46,12 @@ export function sampleDay(doy, lat, lon, stepMin = 15) {
   return res;
 }
 
+/** Sun position at an exact mean-solar hour (0-24) of a representative day. */
+export function sunAtSolarHour(doy, lat, lon, hour) {
+  const start = Date.UTC(2025, 0, 1) + (doy - 1) * 86400000;
+  return solarPosition(start + (hour - lon / 15) * 3600000, lat, lon);
+}
+
 /** Daily extraterrestrial horizontal irradiation (kWh/m2/day) per month. */
 export function monthlyH0(lat, lon) {
   return KLEIN_DOY.map((doy) => {

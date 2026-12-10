@@ -3,91 +3,179 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SunSite – measured solar site survey</title>
-<meta name="claude:search" content="A solar site-survey calculator. Upload a fisheye photo of the sky taken from a roof or yard and it maps trees and buildings that block the sun, estimates yearly energy from solar panels, and gives payback, cost per kWh and a go or no-go verdict. Light card layout with sky chart, bar chart and cash-flow chart. Similar to PVWatts or Project Sunroof but using measured shading.">
+<title>SunSite</title>
+<meta name="claude:search" content="A solar site-survey tool. Upload a fisheye photo of the sky taken from a roof or yard, correct what counts as obstruction, and it maps trees and buildings against the sun's paths. It estimates yearly energy, payback, cost per kWh and a go, maybe or no-go verdict with a conservative range. Survey-sheet layout with a sky chart, shade calendar and cash-flow chart. Alternative to satellite-only tools like PVWatts or Project Sunroof.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Schibsted+Grotesk:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="src/style.css">
 </head>
-<body>
-<header>
-  <h1>SunSite</h1>
-  <p>Measure the real sky. Get a quote-ready yield, a payback range and a go / no-go in minutes.</p>
+<body data-view="survey">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="5" height="5" class="hatch-bg"/><line x1="0" y1="0" x2="0" y2="5" class="hatch-line"/>
+    </pattern>
+  </defs>
+</svg>
+
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 28 28" width="26" height="26" aria-hidden="true"><circle cx="14" cy="14" r="12" class="logo-ring"/><path d="M2 14h24" class="logo-line"/><path d="M6 14a8 8 0 0 1 16 0" class="logo-sun"/></svg>
+    <span class="wordmark">SunSite</span>
+  </div>
+  <label class="sitename"><span>Site</span><input id="siteName" value="Demo roof, Atlanta" autocomplete="off" aria-label="Site name"></label>
+  <nav class="tabs" aria-label="Sections">
+    <button type="button" data-view="survey" aria-pressed="true">Survey</button>
+    <button type="button" data-view="site" aria-pressed="false">System</button>
+    <button type="button" data-view="costs" aria-pressed="false">Costs</button>
+    <button type="button" data-view="result" aria-pressed="false">Result</button>
+  </nav>
 </header>
 
-<main>
-<section class="card" id="s-site">
-  <h2><span>1</span> Site &amp; system</h2>
-  <div class="grid">
-    <label>Location preset
-      <select id="preset"><option value="atlanta">Atlanta, GA</option><option value="savannah">Savannah, GA</option><option value="custom">Custom…</option></select></label>
-    <label>Latitude <input id="lat" type="number" step="0.01"></label>
-    <label>Longitude <input id="lon" type="number" step="0.01"></label>
-    <label class="custom-only">Avg daily sun (kWh/m²/day) <input id="ghiAnnual" type="number" step="0.1" value="4.5"></label>
-    <label>Panel tilt (°) <input id="tilt" type="number" min="0" max="90" value="25"></label>
-    <label>Panel azimuth (° from N, 180 = south) <input id="azimuth" type="number" min="0" max="360" value="180"></label>
-    <label>System size (kW DC) <input id="kwp" type="number" step="0.1" value="6"></label>
-    <label>System efficiency (after wiring, soiling, inverter)<input id="sysEff" type="number" step="0.01" value="0.84"></label>
-  </div>
-  <p class="note" id="presetNote">Built-in monthly sunshine values are approximate typical figures. Replace with NSRDB / PVWatts data for a customer quote.</p>
-</section>
+<button type="button" class="summary" id="summary" data-goto="result" aria-label="Show result">
+  <span class="sum-verdict" id="sumVerdict">—</span>
+  <span class="sum-kwh" id="sumKwh"></span>
+  <span class="sum-pay" id="sumPay"></span>
+</button>
 
-<section class="card" id="s-sky">
-  <h2><span>2</span> Sky survey</h2>
-  <p class="note">Lay the phone (or the SunSite device) flat, lens pointing straight up, <b>top of the image toward a known compass direction</b>. Use a clip-on fisheye lens (~180°). Or try the demo sky.</p>
-  <div class="row">
-    <label class="btn">Take / upload sky photo <input id="file" type="file" accept="image/*" hidden></label>
-    <button id="demo" type="button">Demo sky (trees SW)</button>
-    <button id="open" type="button" class="ghost">No photo (assume open sky)</button>
-    <button id="device" type="button" class="ghost">Import from SunSite device</button>
-  </div>
-  <div class="grid">
-    <label>Image-top heading (° from N) <input id="heading" type="number" value="0" min="0" max="360"></label>
-    <label>Sky threshold <input id="thr" type="range" min="60" max="250" value="170"></label>
-    <label>Lens projection <select id="proj"><option value="equidistant">Equidistant (most clip-ons)</option><option value="equisolid">Equisolid</option></select></label>
-    <label>Image mirrored? <select id="mirror"><option value="1">No (lens up, normal photo)</option><option value="0">Yes (selfie / mirrored)</option></select></label>
-    <label>Circle centre X <input id="cx" type="range" min="0" max="1" step="0.001" value="0.5"></label>
-    <label>Circle centre Y <input id="cy" type="range" min="0" max="1" step="0.001" value="0.5"></label>
-    <label>Circle radius <input id="cr" type="range" min="0.1" max="1" step="0.001" value="0.5"></label>
-    <button id="auto" type="button" class="ghost">Auto-fit circle</button>
-    <button id="compass" type="button" class="ghost">Read phone compass</button>
-  </div>
-  <div class="two">
-    <figure><canvas id="photo" width="360" height="360"></canvas><figcaption>Photo (red = obstruction)</figcaption></figure>
-    <figure><canvas id="polar" width="360" height="360"></canvas><figcaption>Sky chart with sun paths</figcaption></figure>
-  </div>
-  <p id="skyStats" class="note"></p>
-</section>
+<main class="layout">
+<div class="work">
 
-<section class="card" id="s-fin">
-  <h2><span>3</span> Costs &amp; tariff <small>(use the installer's real numbers)</small></h2>
-  <div class="grid">
-    <label>Installed cost ($/W) <input id="costPerW" type="number" step="0.05"></label>
-    <label>Incentive (% of cost) <input id="incentivePct" type="number" step="1"></label>
-    <label>Retail rate ($/kWh) <input id="rate" type="number" step="0.01"></label>
-    <label>Export rate ($/kWh) <input id="exportRate" type="number" step="0.01"></label>
-    <label>Self-consumed share (0–1) <input id="selfCons" type="number" step="0.05"></label>
-    <label>Rate escalation / yr <input id="escal" type="number" step="0.005"></label>
-    <label>Degradation / yr <input id="degr" type="number" step="0.001"></label>
-    <label>O&amp;M ($/kW/yr) <input id="omPerKw" type="number" step="1"></label>
-    <label>Discount rate <input id="discount" type="number" step="0.005"></label>
-    <label>Analysis years <input id="years" type="number" step="1"></label>
-  </div>
-  <p class="note">Incentives change often; verify current federal, state and utility programs before quoting.</p>
-</section>
+  <section id="sec-survey" class="sec" aria-labelledby="h-survey">
+    <header class="sec-head">
+      <h2 id="h-survey"><span class="idx">01</span>Sky survey</h2>
+      <p>Lay the lens flat, pointing straight up, with the top of the photo toward a known compass bearing.</p>
+    </header>
 
-<section class="card" id="s-res">
-  <h2><span>4</span> Result</h2>
-  <div id="verdict" class="verdict">—</div>
-  <p id="toast" class="note" style="display:none"></p>
-  <div class="kpis" id="kpis"></div>
-  <div class="two">
-    <figure><canvas id="monthly" width="420" height="260"></canvas><figcaption>Monthly energy (kWh): measured sky vs open sky</figcaption></figure>
-    <figure><canvas id="cash" width="420" height="260"></canvas><figcaption>Cumulative cash flow: P50 vs P90</figcaption></figure>
+    <div class="source-row">
+      <label class="btn primary" for="file">Upload photo<input id="file" type="file" accept="image/*" hidden></label>
+      <button type="button" id="sample" class="btn">Real sample</button>
+      <button type="button" id="demo" class="btn">Demo sky</button>
+      <button type="button" id="open" class="btn">No photo</button>
+      <span class="source-name" id="sourceName" aria-live="polite"></span>
+    </div>
+
+    <div class="stage-grid">
+      <div class="stage-col" id="col-photo">
+        <div class="stage-title"><h3>Photo</h3>
+          <label class="inline"><input type="checkbox" id="tint" checked> Show obstruction tint</label></div>
+        <div class="stage-frame"><canvas id="photo" aria-label="Fisheye photo with lens circle"></canvas>
+          <div class="empty" id="photoEmpty" hidden>No photo. The estimate assumes a completely open sky.</div></div>
+        <div class="tools" role="toolbar" aria-label="Photo tools">
+          <button type="button" class="tool" data-tool="circle" aria-pressed="true">Adjust lens</button>
+          <button type="button" class="tool" data-tool="obstruct" aria-pressed="false">Mark obstruction</button>
+          <button type="button" class="tool" data-tool="sky" aria-pressed="false">Mark sky</button>
+          <button type="button" class="tool plain" id="clearMarks">Clear marks</button>
+          <label class="brush">Brush <input id="brush" type="range" min="4" max="60" value="14" aria-label="Brush size"></label>
+        </div>
+        <p class="hint" id="toolHint"></p>
+      </div>
+      <div class="stage-col" id="col-sky">
+        <div class="stage-title"><h3>Sky chart</h3><span class="legend"><i class="k hollow"></i>sun blocked <i class="k solid"></i>sun clear</span></div>
+        <div class="stage-frame sky" id="skyWrap"></div>
+        <p class="readline" id="skyReadout" aria-live="polite">Hover or tap a dot for the sun position and shading.</p>
+      </div>
+    </div>
+
+    <details class="calib" open>
+      <summary>Lens and orientation</summary>
+      <div class="fields">
+        <label class="field">Image-top heading
+          <span class="with-btn"><input id="heading" type="number" min="0" max="360" step="1" value="0"><button type="button" id="compass" class="mini">Compass</button></span>
+          <small>Degrees clockwise from north.</small></label>
+        <label class="field">Lens field of view
+          <select id="fov"><option value="180">180°</option><option value="190">190°</option><option value="200">200°</option><option value="210">210°</option><option value="220">220°</option><option value="235">235°</option></select>
+          <small>Check the lens spec; a wrong value distorts every angle.</small></label>
+        <label class="field">Lens projection
+          <select id="proj"><option value="equidistant">Equidistant</option><option value="equisolid">Equisolid</option></select>
+          <small>Most clip-on and action-camera lenses are close to equidistant.</small></label>
+        <label class="field">Photo handedness
+          <select id="mirror"><option value="1">Normal (lens up)</option><option value="0">Mirrored</option></select>
+          <small>Use mirrored only if east and west come out swapped.</small></label>
+        <label class="field">Sky threshold
+          <input id="sens" type="range" min="-60" max="60" value="0"><small id="sensOut">Automatic (Otsu), offset 0</small></label>
+        <label class="field">Lens circle
+          <span class="with-btn"><input id="cr" type="range" min="0.1" max="1.2" step="0.001" value="0.5"><button type="button" id="auto" class="mini">Auto-fit</button></span>
+          <small>Drag the circle on the photo to move it, drag the white dot to resize.</small></label>
+      </div>
+    </details>
+
+    <div class="checks" id="checks" aria-live="polite"></div>
+  </section>
+
+  <section id="sec-site" class="sec" aria-labelledby="h-site">
+    <header class="sec-head">
+      <h2 id="h-site"><span class="idx">02</span>Site and system</h2>
+      <p>Where the array goes and how it is pointed.</p>
+    </header>
+    <div class="fields wide">
+      <label class="field">Location
+        <select id="preset"><option value="atlanta">Atlanta, GA</option><option value="savannah">Savannah, GA</option><option value="custom">Custom coordinates</option></select></label>
+      <label class="field">Latitude <input id="lat" type="number" step="0.01"></label>
+      <label class="field">Longitude <input id="lon" type="number" step="0.01"></label>
+      <label class="field custom-only">Average sun, kWh/m²/day <input id="ghiAnnual" type="number" step="0.1" value="4.5"></label>
+      <label class="field">Tilt, degrees <input id="tilt" type="number" min="0" max="90" value="25"></label>
+      <label class="field">Azimuth, degrees <input id="azimuth" type="number" min="0" max="360" value="180"><small>180 is due south.</small></label>
+      <label class="field">System size, kW DC <input id="kwp" type="number" step="0.1" value="6"></label>
+      <label class="field">System efficiency <input id="sysEff" type="number" step="0.01" value="0.84"><small>After wiring, soiling, mismatch and inverter.</small></label>
+    </div>
+    <div class="suggest" id="suggest" hidden></div>
+    <p class="note" id="presetNote">Monthly sunshine for the built-in cities is approximate. Replace it with NSRDB or PVWatts data before quoting a customer.</p>
+  </section>
+
+  <section id="sec-costs" class="sec" aria-labelledby="h-costs">
+    <header class="sec-head">
+      <h2 id="h-costs"><span class="idx">03</span>Costs and tariff</h2>
+      <p>Use the installer's quote and the customer's bill.</p>
+    </header>
+    <div class="fields wide">
+      <label class="field">Installed cost, $/W <input id="costPerW" type="number" step="0.05"></label>
+      <label class="field">Incentive, % of cost <input id="incentivePct" type="number" step="1"><small>Check current federal, state and utility programs.</small></label>
+      <label class="field">Retail rate, $/kWh <input id="rate" type="number" step="0.01"></label>
+      <label class="field">Export rate, $/kWh <input id="exportRate" type="number" step="0.01"></label>
+      <label class="field">Self-consumed share <input id="selfCons" type="number" step="0.05" min="0" max="1"></label>
+      <label class="field">Rate escalation per year <input id="escal" type="number" step="0.005"></label>
+      <label class="field">Degradation per year <input id="degr" type="number" step="0.001"></label>
+      <label class="field">O&amp;M, $/kW per year <input id="omPerKw" type="number" step="1"></label>
+      <label class="field">Discount rate <input id="discount" type="number" step="0.005"></label>
+      <label class="field">Analysis period, years <input id="years" type="number" step="1" min="5" max="40"></label>
+    </div>
+  </section>
+</div>
+
+<aside class="readout" id="readout" aria-labelledby="h-result">
+  <h2 id="h-result" class="ro-title">Result <small id="roSite"></small></h2>
+
+  <div class="verdict" id="verdict" data-state="">
+    <div class="v-word" id="vWord">—</div>
+    <div class="v-body"><p id="vReason"></p>
+      <dl class="v-npv"><div><dt>NPV at P50</dt><dd id="vNpv50"></dd></div><div><dt>NPV at P90</dt><dd id="vNpv90"></dd></div></dl></div>
   </div>
-  <div id="flags"></div>
-  <div class="row noprint"><button id="print" type="button">Print / save PDF report</button></div>
-  <p class="note" id="disclaimer">Screening estimate only. Structural, electrical, interconnection and permitting decisions require licensed professionals and the local utility / AHJ. P50/P90 reflect assumed uncertainty (weather 5%, model 3%, shading 3% measured or 10% unmeasured); they are not yet validated against field data.</p>
-</section>
+
+  <div class="block">
+    <h3>Year-one energy</h3>
+    <div id="rangeBar"></div>
+  </div>
+
+  <table class="ledger" aria-label="Key figures">
+    <tbody id="ledger"></tbody>
+  </table>
+
+  <div class="block"><h3>Energy by month, kWh</h3><div id="monthly"></div>
+    <p class="legend small"><i class="k open"></i>open sky <i class="k meas"></i>measured sky</p></div>
+  <div class="block"><h3>Direct sun by month and hour</h3><div id="calendar"></div>
+    <p class="legend small"><i class="k sunk"></i>clear <i class="k blockedk"></i>blocked · solar time</p></div>
+  <div class="block"><h3>Cumulative cash, $</h3><div id="cash"></div>
+    <p class="legend small"><i class="k l50"></i>P50 <i class="k l90"></i>P90 · dots mark payback</p></div>
+
+  <div id="flags" class="flags"></div>
+  <div class="actions"><button type="button" class="btn" id="print">Print report</button></div>
+  <p class="note">Screening estimate only. Structure, electrical service, interconnection and permits need a licensed professional and the local utility. P50 and P90 use assumed uncertainty (weather 5%, model 3%, shading 3% when measured or 10% when not); they are not yet validated against field data.</p>
+</aside>
 </main>
+
+<div class="toast" id="toast" role="status" hidden></div>
 <script type="module" src="src/app.js"></script>
 </body>
 </html>

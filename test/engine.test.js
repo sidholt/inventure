@@ -109,3 +109,12 @@ test('finance: verdict logic and sane metrics', () => {
   const poor = evaluate(kWp, kwh * 0.4, { ...DEFAULT_FIN, rate: 0.08, costPerW: 4 });
   assert.equal(verdict(poor, poor).label, 'NO-GO');
 });
+
+test('sunAtSolarHour: exactly one position per hour, rises through noon and is due south at noon', async () => {
+  const { sunAtSolarHour } = await import('../src/solar.js');
+  const noon = sunAtSolarHour(172, A.lat, A.lon, 12);
+  assert.ok(Math.abs(noon.azimuth - 180) < 4, `noon az ${noon.azimuth}`);
+  assert.ok(Math.abs(noon.elevation - (90 - A.lat + 23.44)) < 1, `noon el ${noon.elevation}`);
+  assert.ok(sunAtSolarHour(172, A.lat, A.lon, 9).elevation < noon.elevation);
+  assert.ok(sunAtSolarHour(172, A.lat, A.lon, 9).azimuth < 180 && sunAtSolarHour(172, A.lat, A.lon, 15).azimuth > 180);
+});
