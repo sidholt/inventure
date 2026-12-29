@@ -1,4 +1,4 @@
-# Underbench
+# Lustralis
 
 Operator console and fleet planner for the under-bench bio-scrubber: a low-profile rover that scrubs floors,
 patrols for leaks and keeps sanitation records in indoor farms.

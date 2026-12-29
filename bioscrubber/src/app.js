@@ -15,6 +15,7 @@ const plural = (k, n) => `${k} ${n}${k === 1 ? '' : 's'}`;
 // Replace markup only when it changed, and keep keyboard focus where it was.
 function put(el, html) { if (el._h === html) return; const id = el.contains(document.activeElement) ? document.activeElement.id : ''; el._h = html; el.innerHTML = html; if (id) ($(id) ?? el.querySelector('menu button, button'))?.focus({ preventScroll: true }); }
 const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode: run without saving */ } } };
+// Keys keep the app's first name so that data people already saved still loads.
 const RUN = 'underbench.run.v1', PLAN = 'underbench.plan.v1', PREF = 'underbench.pref.v1';
 const pref = { layer: 'water', signer: '', ...store.get(PREF) }; if (!Object.hasOwn(LAYERS, pref.layer)) pref.layer = 'water';
 const savePref = () => store.set(PREF, pref);
@@ -256,7 +257,7 @@ $('copycsv').onclick = () => copy(toCsv(S.records, iso), 'recmsg', `${S.records.
 $('copytel').onclick = () => copy(toJsonl(S), 'filemsg', `${fmt(S.events.length)} events copied.`);
 if (window.top === window) { // embedded viewers block downloads and printing
   $('dlcsv').hidden = $('printrec').hidden = false; $('printrec').onclick = () => print();
-  $('dlcsv').onclick = () => { const u = URL.createObjectURL(new Blob(['\ufeff', toCsv(S.records, iso)], { type: 'text/csv' })); Object.assign(document.createElement('a'), { href: u, download: `underbench-records-${S.header.base}.csv` }).click(); setTimeout(() => URL.revokeObjectURL(u), 5000); };
+  $('dlcsv').onclick = () => { const u = URL.createObjectURL(new Blob(['\ufeff', toCsv(S.records, iso)], { type: 'text/csv' })); Object.assign(document.createElement('a'), { href: u, download: `lustralis-records-${S.header.base}.csv` }).click(); setTimeout(() => URL.revokeObjectURL(u), 5000); };
 }
 $('file').onchange = async (e) => {
   const file = e.target.files[0]; e.target.value = ''; if (!file) return;
