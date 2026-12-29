@@ -5,17 +5,22 @@ import { startSession, runTo } from './session.js';
 import { DEFAULT_PLAN, planFor, recommend } from './planner.js';
 import { RATES } from './sim.js';
 import { initSetup } from './setup.js';
+import { createMap, LAYERS, shade } from './map.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const fmt = (v) => Math.round(v).toLocaleString('en-US'), usd = (v) => `${v < 0 ? '−' : ''}$${fmt(Math.abs(v))}`;
+const icon = (n) => `<svg aria-hidden="true"><use href="#s-${n}"/></svg>`;
+const plural = (k, n) => `${k} ${n}${k === 1 ? '' : 's'}`;
+// Replace markup only when it changed, and keep keyboard focus where it was.
+function put(el, html) { if (el._h === html) return; const id = el.contains(document.activeElement) ? document.activeElement.id : ''; el._h = html; el.innerHTML = html; if (id) ($(id) ?? el.querySelector('menu button, button'))?.focus({ preventScroll: true }); }
 const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode: run without saving */ } } };
 const RUN = 'underbench.run.v1', PLAN = 'underbench.plan.v1', PREF = 'underbench.pref.v1';
-const pref = { layer: 'water', signer: '', ...store.get(PREF) };
+const pref = { layer: 'water', signer: '', ...store.get(PREF) }; if (!Object.hasOwn(LAYERS, pref.layer)) pref.layer = 'water';
 const savePref = () => store.set(PREF, pref);
 
 // ---------- session ----------
-let ses = null, S = null, speed = 1;
+let ses = null, S = null, playing = true, fast = false, boost = 0;
 function newNight(opts = {}) {
   const d = new Date(); d.setDate(d.getDate() - 1);
   const base = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -31,266 +36,228 @@ function restore() {
   newNight();
 }
 const persist = () => { if (ses) store.set(RUN, ses.save()); };
-const act = (op) => { if (ses) ses.act(op); else apply(S, { ...op, t: S.t }); persist(); render(); };
+const act = (op) => { if (ses) ses.act(op); else apply(S, { ...op, t: S.t }); persist(); map.dirty(); render(); };
 
 const date = (t) => { const [y, m, d] = S.header.base.split('-').map(Number); return new Date(y, m - 1, d, 0, Math.floor(t)); };
 const hm = (t) => date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-const dhm = (t) => `${date(t).toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${hm(t)}`;
+const day = (t) => date(t).toLocaleDateString([], { month: 'short', day: 'numeric' });
 const iso = (t) => { const d = date(t), p = (v) => String(v).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 const span = (m) => m < 60 ? `${Math.round(m)} min` : `${Math.floor(m / 60)} h ${Math.round(m % 60)} min`;
-const zname = (id) => `Zone ${id}, ${S.floor.byId[id].name.toLowerCase().replace(/^nft/, 'NFT')}`;
+const zname = (id) => S.floor.byId[id]?.name ?? `Zone ${id}`;
 
 // ---------- map ----------
-const LAYERS = {
-  water: { key: 'wet', lo: 0.3, hi: 4, unit: 'mm', name: 'Water', ends: ['0', '4+ mm'], note: 'Water depth when a rover last passed, before it was recovered. The straight damp lines are floor drains, which never raise an alert.' },
-  bio: { key: 'bio', lo: 0, hi: 80, unit: '', name: 'Biofilm', ends: ['0', '80+'], note: 'Biofilm index after the last pass.' },
-  rh: { key: 'rh', lo: 68, hi: 95, unit: '%', name: 'Humidity', ends: ['68%', '95%'], note: `Relative humidity at floor level. Pockets at or above ${LIMITS.rhPct}% raise an airflow alert.` },
-  co2: { key: 'co2', lo: 800, hi: 1700, unit: 'ppm', name: 'CO₂', ends: ['800', '1,700 ppm'], note: `CO₂ at floor level. Pockets at or above ${fmt(LIMITS.co2Ppm)} ppm raise an airflow alert.` },
-};
-const probe = document.createElement('canvas').getContext('2d');
-const base = document.createElement('canvas'); // one pixel per floor cell, scaled up on the map
-let C = {}, focusAlert = null;
-function readColors() {
-  const el = document.createElement('i'); document.body.append(el);
-  for (const k of ['floor', 'rack', 'wall', 'safety', 'far', 'midc', 'ink', 'bg', 'crit', 'mute']) {
-    el.style.color = `var(--${k})`; probe.fillStyle = getComputedStyle(el).color; probe.fillRect(0, 0, 1, 1); C[k] = [...probe.getImageData(0, 0, 1, 1).data].slice(0, 3);
-  }
-  el.remove();
+let chosen = null;
+const map = createMap($('map'), {
+  state: () => S, layer: () => pref.layer, selected: () => chosen, alerts: () => S.alerts.filter(isLive), pick: (id) => openAlert(id),
+  // The simulator knows positions ten times a minute; a loaded log has only what was reported.
+  rovers: () => ses ? ses.sim.rovers.map((r) => ({ id: r.id, x: r.at % S.floor.W, y: (r.at / S.floor.W) | 0 })) : Object.values(S.rovers).map((r) => ({ id: r.rover, x: r.x, y: r.y })),
+  tip(q) {
+    const t = $('tip'), F = S.floor; if (!q || !F.zone[q.i]) { t.hidden = true; return; }
+    const c = S.cells, L = LAYERS[pref.layer], z = zname(F.zone[q.i]);
+    t.textContent = !F.open[q.i] ? `Too low for this rover\n${z}` : !(c.seen[q.i] >= 0) ? `Not visited yet\n${z}`
+      : `${L.name} ${(+c[L.key][q.i].toFixed(1)).toLocaleString('en-US')} ${L.unit}\n${z}, ${F.drain[q.i] ? 'floor drain' : F.rack[q.i] ? 'under a rack' : 'aisle'}\n${hm(c.seen[q.i])}, ${c.temp[q.i].toFixed(0)} °F`;
+    t.hidden = false; const b = t.getBoundingClientRect(); t.style.transform = `translate(${Math.max(8, Math.min(q.w - b.width - 8, q.sx + 14))}px,${q.sy > q.h - 120 ? q.sy - b.height - 12 : q.sy + 16}px)`;
+  },
+});
+
+// ---------- panel: floats on wide screens, a pull-up sheet on phones ----------
+const phone = matchMedia('(max-width: 680px)'), panel = $('panel');
+let stop = 1; // 0 full, 1 half, 2 peek
+const stops = () => { const h = panel.offsetHeight; return [0, Math.round(h * 0.5), Math.max(0, h - 118)]; };
+function settle(n = stop) {
+  stop = n;
+  if (phone.matches) { const y = stops()[n]; panel.style.setProperty('--y', `${y}px`); map.inset({ l: 0, r: 0, t: 140, b: n === 0 ? 0 : panel.offsetHeight - y }); }
+  else map.inset({ l: panel.offsetLeft + panel.offsetWidth, r: 0, t: 60, b: 70 });
 }
-const css = (c) => `rgb(${c.join(',')})`, mix = (a, b, f) => a.map((v, k) => Math.round(v + (b[k] - v) * f));
-const ramp = (f, base) => f < 0.5 ? mix(base, C.midc, f * 2) : mix(C.midc, C.far, f * 2 - 1);
-const pos = {}; // smoothed rover positions
-function drawMap() {
-  const cv = $('map'), room = $('mapwrap').clientWidth; if (!room) return;
-  const F = S.floor, { W, H } = F, wpx = Math.round(Math.min(room, 720 * W / H)), u = wpx / W, dpr = Math.min(2, devicePixelRatio || 1), hpx = Math.round(u * H);
-  if (cv.width !== Math.round(wpx * dpr) || cv.height !== Math.round(hpx * dpr)) { cv.width = Math.round(wpx * dpr); cv.height = Math.round(hpx * dpr); cv.style.width = `${wpx}px`; cv.style.height = `${hpx}px`; }
-  const g = cv.getContext('2d'), L = LAYERS[pref.layer], data = S.cells[L.key];
-  if (base.width !== W || base.height !== H) { base.width = W; base.height = H; }
-  const bg = base.getContext('2d'), pic = bg.createImageData(W, H);
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  for (let i = 0; i < W * H; i++) {
-    const under = F.rack[i] ? C.rack : C.floor, v = data[i];
-    const f = v >= L.lo ? Math.min(1, (v - L.lo) / (L.hi - L.lo)) : 0;
-    const c = F.wall[i] ? C.wall : f > 0 ? ramp(f, under) : under, k = i * 4;
-    pic.data[k] = c[0]; pic.data[k + 1] = c[1]; pic.data[k + 2] = c[2]; pic.data[k + 3] = 255;
-  }
-  bg.putImageData(pic, 0, 0); g.imageSmoothingEnabled = false; g.drawImage(base, 0, 0, wpx, hpx);
-  g.textBaseline = 'middle';
-  for (const z of F.zones) {
-    g.strokeStyle = css(C.safety); g.lineWidth = Math.max(1.5, u * 0.3); g.strokeRect((z.x0 + 0.35) * u, (z.y0 + 0.35) * u, (z.w - 0.7) * u, (z.h - 0.7) * u);
-    if (!z.reach) { // hatch what the rover cannot get under
-      g.save(); g.beginPath();
-      z.cells.forEach((i) => { if (!F.open[i]) g.rect((i % W) * u, ((i / W) | 0) * u, u, u); });
-      g.clip(); g.strokeStyle = css(C.mute); g.globalAlpha = 0.6; g.lineWidth = 1; g.beginPath();
-      for (let k = -z.h; k < z.w; k += 1.4) { g.moveTo((z.x0 + k) * u, z.y0 * u); g.lineTo((z.x0 + k + z.h) * u, (z.y0 + z.h) * u); }
-      g.stroke(); g.restore();
-    }
-  }
-  // On the example floor, zone names are painted in the transfer aisle, clear of the readings.
-  const fs = Math.max(11, Math.min(17, u * 1.35)); g.font = `700 ${fs}px "Barlow Condensed",sans-serif`; g.fillStyle = css(C.ink);
-  if (S.header.layout) for (const z of F.zones) {
-    let t = `${z.id}  ${z.name}`; if (g.measureText(t).width + 10 > z.w * u) t = z.id;
-    const tw = g.measureText(t).width + 10; g.fillStyle = css(C.safety); g.fillRect(z.x0 * u, z.y0 * u, tw, fs + 5); g.fillStyle = '#13211b'; g.fillText(t, z.x0 * u + 5, z.y0 * u + (fs + 5) / 2 + 1);
-  } else for (const z of F.zones) { g.fillText(`${z.id}  ${z.name}`, (z.x0 + (z.x0 ? 20 : 0) + 1) * u, (z.y0 ? 21.15 : 18.85) * u, 17 * u); }
-  for (const a of S.alerts.filter(isLive)) {
-    const m = Object.keys(a.members).map(Number), xs = m.map((i) => i % W), ys = m.map((i) => (i / W) | 0);
-    const x0 = Math.min(...xs) - 1, x1 = Math.max(...xs) + 2, y0 = Math.min(...ys) - 1, y1 = Math.max(...ys) + 2;
-    g.strokeStyle = css(a.kind === 'water' ? C.crit : C.ink); g.lineWidth = focusAlert === a.id ? 4 : 2; g.setLineDash(a.kind === 'air' ? [5, 4] : []);
-    g.strokeRect(x0 * u, y0 * u, (x1 - x0) * u, (y1 - y0) * u); g.setLineDash([]);
-    g.font = `700 13px Barlow,sans-serif`; const tw = g.measureText(a.id).width + 8, ty = y0 * u - 17 < 0 ? y1 * u : y0 * u - 17;
-    g.fillStyle = g.strokeStyle; g.fillRect(x0 * u, ty, tw, 17); g.fillStyle = css(C.bg); g.fillText(a.id, x0 * u + 4, ty + 9);
-  }
-  for (const r of Object.values(S.rovers)) {
-    const p = (pos[r.rover] ??= { x: r.x, y: r.y }); p.x += (r.x - p.x) * 0.35; p.y += (r.y - p.y) * 0.35;
-    const s = Math.max(17, Math.min(24, u * 1.9)), keep = (q, hi) => Math.max(s / 2 + 1, Math.min(hi - s / 2 - 1, q)), cx = keep((p.x + 0.5) * u, wpx), cy = keep((p.y + 0.5) * u, hpx);
-    g.fillStyle = '#ffd21f'; g.strokeStyle = '#13211b'; g.lineWidth = 2; g.beginPath(); g.roundRect(cx - s / 2, cy - s / 2, s, s, 4); g.fill(); g.stroke();
-    g.fillStyle = '#13211b'; g.font = '700 12px Barlow,sans-serif'; g.textAlign = 'center'; g.fillText(r.rover, cx, cy + 1); g.textAlign = 'start';
-  }
-}
-function tip(ev) {
-  const { W, H, idx } = S.floor;
-  const b = $('map').getBoundingClientRect(), x = Math.floor(((ev.clientX - b.left) / b.width) * W), y = Math.floor(((ev.clientY - b.top) / b.height) * H), t = $('tip');
-  const i = idx(x, y), z = S.floor.zone[i];
-  if (x < 0 || y < 0 || x >= W || y >= H || !z || S.floor.wall[i]) { t.hidden = true; return; }
-  const c = S.cells, L = LAYERS[pref.layer];
-  t.textContent = !S.floor.open[i] ? `Zone ${z}\nToo low for this rover` : !(c.seen[i] >= 0) ? `Zone ${z}\nNot visited yet`
-    : `${L.name} ${+c[L.key][i].toFixed(1)} ${L.unit}\nZone ${z}, ${S.floor.drain[i] ? 'floor drain' : S.floor.rack[i] ? 'under rack' : 'aisle'}\nSeen ${hm(c.seen[i])}, floor ${c.temp[i].toFixed(0)} °F`;
-  t.hidden = false; const px = ev.clientX - b.left, py = ev.clientY - b.top;
-  t.style.left = `${Math.max(0, Math.min(b.width - 200, px + 14))}px`; t.style.top = `${py > b.height / 2 ? py - 90 : py + 16}px`;
+{
+  let drag = null;
+  panel.addEventListener('pointerdown', (e) => {
+    if (!phone.matches || !(e.target.closest('#grab') || (e.target.closest('.pane>header') && !e.target.closest('button')))) return;
+    drag = { y: e.clientY, from: stops()[stop], at: stops()[stop], v: 0, t: e.timeStamp, last: e.clientY, id: e.pointerId, moved: false };
+  });
+  panel.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.moved) { if (Math.abs(e.clientY - drag.y) < 5) return; drag.moved = true; panel.setPointerCapture(e.pointerId); panel.dataset.drag = ''; }
+    drag.v = 0.6 * drag.v + 0.4 * (e.clientY - drag.last) / Math.max(1, e.timeStamp - drag.t); drag.last = e.clientY; drag.t = e.timeStamp;
+    let y = drag.from + e.clientY - drag.y; const max = stops()[2]; if (y < 0) y /= 4; if (y > max) y = max + (y - max) / 4; // rubber band past the ends
+    drag.at = y; panel.style.setProperty('--y', `${y}px`);
+  });
+  const end = (e) => {
+    if (!drag || e.pointerId !== drag.id) return; const d = drag; drag = null; delete panel.dataset.drag; if (!d.moved) return;
+    const aim = d.at + d.v * 220, s = stops(); settle(s.reduce((b, v, k) => Math.abs(v - aim) < Math.abs(s[b] - aim) ? k : b, 0)); quiet = performance.now();
+  };
+  let quiet = 0;
+  panel.addEventListener('pointerup', end); panel.addEventListener('pointercancel', end);
+  $('grab').onclick = () => { if (performance.now() - quiet > 300) settle(stop === 0 ? 2 : stop - 1); };
 }
 
-// ---------- floor view ----------
-const ICON = {
-  water: '<svg viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M10 1c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z"/></svg>',
-  air: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 7h10a3 3 0 1 0-3-3M2 11h14a2.500 2.500 0 1 1-2.500 2.500M2 15h6"/></svg>',
-  ok: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.500" aria-hidden="true"><path d="M3 11l5 5 9-12"/></svg>',
-};
-const STATE = { docked: 'Docked, servicing or charging', transit: 'Driving to', clean: 'Scrubbing', patrol: 'Patrolling', recheck: 'Rechecking', returning: 'Returning to dock' };
-const title = (a) => a.kind === 'air' ? 'Stagnant air pocket' : a.returned ? (isLive(a) ? 'Active leak' : 'Leak') : 'Standing water';
-const status = (a) => ({ open: 'Needs someone', acknowledged: `${a.by ?? 'Someone'} is on it`, repaired: 'Marked fixed, waiting for a rover to confirm it is dry', verified: 'Fixed and confirmed by a rover', cleared: 'Cleared without a repair' })[a.status];
-const facts = (a) => a.kind === 'air' ? `${fmt(a.peakSqft)} sq ft, up to ${a.rh}% humidity and ${fmt(a.co2)} ppm CO₂`
-  : [`${fmt(a.peakSqft)} sq ft wet at its largest`, a.rate ? `at least ${a.rate} gal/h` : '', `${a.recovered.toFixed(1)} gal recovered`, a.coldF >= 2 ? `${Math.round(a.coldF)} °F colder than the floor` : ''].filter(Boolean).join(', ');
-let fixing = null, alertSig = '';
-const openDetails = new Set();
-function alertHtml(a) {
-  const live = isLive(a);
-  return `<div class="alert" data-a="${esc(a.id)}"><h3><span class="${!live ? 'okc' : a.kind === 'water' ? 'hot' : ''}">${live ? ICON[a.kind] : ICON.ok}</span><span>${esc(a.id)} ${title(a)}</span></h3>
-  <p>${esc(zname(a.zone))}. Found ${hm(a.openedAt)}.</p><p>${facts(a)}.</p><p><b>${esc(status(a))}</b></p>
-  ${fixing === a.id ? `<form class="repairform"><label>Your name<input id="fixby" required maxlength="80" value="${esc(pref.signer)}"></label><label>What was done<input id="fixnote" maxlength="300" placeholder="${a.kind === 'air' ? 'Moved a circulation fan' : 'Replaced a clogged dripper'}"></label><div class="acts"><button class="go">Mark fixed</button><button type="button" data-do="cancel">Cancel</button></div></form>`
-    : a.status === 'open' || a.status === 'acknowledged' ? `<div class="acts">${a.status === 'open' ? '<button class="go" data-do="ack">Take this</button>' : ''}<button data-do="fix">Mark fixed</button></div>` : ''}
-  <details ${openDetails.has(a.id) ? 'open' : ''}><summary>History</summary><ol>${a.timeline.map((q) => `<li>${hm(q.t)}: ${esc(q.text)}</li>`).join('')}</ol></details></div>`;
+// ---------- floor ----------
+const title = (a) => a.kind === 'air' ? 'Stagnant air' : a.returned ? (isLive(a) ? 'Active leak' : 'Leak') : 'Standing water';
+const status = (a) => ({ open: 'Needs someone', acknowledged: `${a.by ?? 'Someone'} is on it`, repaired: 'Marked fixed. A rover will check it.', verified: 'Fixed and confirmed by a rover', cleared: 'Cleared without a repair' })[a.status];
+const STATE = { docked: 'At the dock', transit: 'Driving to', clean: 'Scrubbing', patrol: 'Patrolling', recheck: 'Rechecking', returning: 'Heading to the dock' };
+const badge = (a) => isLive(a) ? `<span class="badge ${a.kind === 'water' ? 'w' : 'a'}">${icon(a.kind)}</span>` : `<span class="badge">${icon('ok')}</span>`;
+const figure = (a) => a.kind === 'air' ? `${a.rh}%` : a.rate ? `${a.rate} gal/h` : `${fmt(a.peakSqft)} sq ft`;
+function openAlert(id) { chosen = id; const a = S.alerts.find((q) => q.id === id); renderDetail(); $('detail').scrollTop = 0; panel.dataset.open = ''; $('list').inert = true; $('detail').inert = false; if (phone.matches && stop !== 1) settle(1); if (isLive(a)) map.flyTo(a); $('back').focus({ preventScroll: true }); }
+function closeAlert(focus = true) { const id = chosen; chosen = null; delete panel.dataset.open; $('list').inert = false; $('detail').inert = true; map.dirty(); if (focus) { map.fit(); $(`al-${id}`)?.focus({ preventScroll: true }); } }
+function renderDetail() {
+  const a = S.alerts.find((q) => q.id === chosen); if (!a) return;
+  const f = a.kind === 'air' ? [['Humidity, highest', `${a.rh}<small> %</small>`], ['CO₂, highest', `${fmt(a.co2)}<small> ppm</small>`], ['Area', `${fmt(a.peakSqft)}<small> sq ft</small>`]]
+    : [['Leaking at least', a.rate ? `${a.rate}<small> gal/h</small>` : 'Not known yet'], ['Wet area, largest', `${fmt(a.peakSqft)}<small> sq ft</small>`], ['Water recovered', `${a.recovered.toFixed(1)}<small> gal</small>`], ['Colder than floor', `${Math.round(a.coldF)}<small> °F</small>`]];
+  put($('detail'), `<button id="back">${icon('back')}Alerts</button><header><h1>${title(a)}</h1><p>${esc(zname(a.zone))}, zone ${esc(a.zone)}</p></header>
+    <dl class="figs">${f.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl><p><b class="${a.status === 'open' ? 'hot' : isLive(a) ? '' : 'okc'}">${esc(status(a))}</b></p>
+    ${['open', 'acknowledged'].includes(a.status) ? `<menu style="margin-top:14px">${a.status === 'open' ? '<button id="ack" class="go">Take this</button>' : ''}<button id="fix"${a.status === 'open' ? '' : ' class="go"'}>Mark fixed</button></menu>` : ''}
+    <h2>History</h2><ol class="story">${[...a.timeline].reverse().map((q) => `<li>${esc(q.text)}<small>${hm(q.t)}</small></li>`).join('')}</ol>`);
 }
-function renderAlerts() {
-  const list = [...S.alerts].sort((a, b) => isLive(b) - isLive(a) || (a.kind === 'air') - (b.kind === 'air') || b.openedAt - a.openedAt);
-  const sig = JSON.stringify([fixing, list.map((a) => [a.id, a.status, a.peakSqft, a.rate, a.recovered.toFixed(1), a.timeline.length])]);
-  if (sig === alertSig || (fixing && $('fixby') && alertSig)) return; // never redraw under someone typing
-  alertSig = sig; const id = document.activeElement?.closest?.('.alert')?.dataset.a, what = document.activeElement?.dataset?.do;
-  $('alerts').innerHTML = list.length ? list.map(alertHtml).join('') : '<p>No water or airflow problems found so far.</p>';
-  if (id && what) $('alerts').querySelector(`[data-a="${CSS.escape(id)}"] [data-do="${what}"]`)?.focus();
-}
-const gauge = (n, v) => `<div class="gauge"><span>${n}</span><i><i style="width:${v}%"></i></i><span>${v}%</span></div>`;
+const ring = (v) => `<svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15.500" stroke="var(--fill)"/><circle cx="18" cy="18" r="15.500" stroke="${v < 25 ? 'var(--crit)' : 'var(--tint)'}" stroke-dasharray="${(97.4 * v / 100).toFixed(1)} 100" transform="rotate(-90 18 18)"/><text x="18" y="22">${v}</text></svg>`;
 function renderFloor() {
   const live = S.alerts.filter(isLive), leaks = live.filter((a) => a.kind === 'water' && a.status !== 'repaired'), open = leaks.filter((a) => a.status === 'open');
-  const one = (k, n) => `${k} ${n}${k === 1 ? '' : 's'}`;
-  const text = open.length ? `${one(open.length, 'leak')} ${open.length === 1 ? 'needs' : 'need'} someone in ${open.length === 1 ? 'zone' : 'zones'} ${[...new Set(open.map((a) => a.zone))].sort().join(', ')}`
-    : leaks.length ? `${one(leaks.length, 'leak')} being worked on` : live.some((a) => a.kind === 'water') ? 'Waiting for rovers to confirm repairs' : live.length ? 'No leaks; airflow needs a look' : 'The floor is clear';
-  if ($('headline').textContent !== text) $('headline').textContent = text;
-  $('clock').textContent = dhm(S.t);
-  $('rovers').innerHTML = Object.values(S.rovers).map((r) => `<div><b>${esc(r.rover)}</b><p>${esc(STATE[r.state] ?? r.state)}${r.zone && r.state !== 'docked' && r.state !== 'returning' ? ` zone ${esc(r.zone)}` : ''}</p>${gauge('Battery', Math.round(r.battery))}${gauge('Solution', Math.round(r.clean * 100))}${gauge('Recovery', Math.round(r.dirty * 100))}</div>`).join('');
-  $('zones').tBodies[0].innerHTML = S.floor.zones.map((z) => { const q = zoneSummary(S, z.id), d = (v) => v ?? '–';
-    return `<tr><td class="name"><b>${z.id}</b> ${esc(z.name)}</td><td>${q.lastClean === null ? 'Not yet' : dhm(q.lastClean)}</td><td>${d(q.before)}</td><td>${d(q.after)}</td><td>${d(q.bioNow)}</td><td>${q.humidSqft ? `${fmt(q.humidSqft)} sq ft` : 'None'}</td><td>${q.reachPct}%${q.reach || q.reachPct === 100 ? '' : `, racks at ${z.clearanceIn} in are too low`}</td></tr>`; }).join('');
-  renderAlerts();
+  $('headline').textContent = open.length ? `${plural(open.length, 'leak')} ${open.length === 1 ? 'needs' : 'need'} someone` : leaks.length ? `${plural(leaks.length, 'leak')} being worked on` : live.some((a) => a.kind === 'water') ? 'Checking repairs' : live.length ? 'No leaks' : 'All clear';
+  const busy = Object.values(S.rovers).filter((r) => r.state !== 'docked').length;
+  $('subline').textContent = `${busy} of ${plural(Object.keys(S.rovers).length, 'rover')} out on the floor`;
+  $('clock').textContent = hm(S.t);
+  const list = [...S.alerts].sort((a, b) => isLive(b) - isLive(a) || (a.kind === 'air') - (b.kind === 'air') || b.openedAt - a.openedAt).slice(0, 30);
+  put($('alerts'), list.map((a) => `<li><button class="row" id="al-${esc(a.id)}" data-a="${esc(a.id)}">${badge(a)}<span><b>${title(a)}</b><small>${esc(zname(a.zone))}, ${hm(a.openedAt)}</small></span><span class="val">${isLive(a) ? figure(a) : '<small>Closed</small>'}</span>${icon('next')}</button></li>`).join('') || '<li><p>No water or airflow problems found so far.</p></li>');
+  put($('rovers'), Object.values(S.rovers).map((r) => { const b = Math.round(r.battery), go = !['docked', 'returning'].includes(r.state) && r.zone;
+    return `<li class="row">${ring(b)}<span><b>Rover ${esc(r.rover.replace(/^R(?=\d)/, ''))}</b><small>${esc(STATE[r.state] ?? r.state)}${go ? ` ${esc(zname(r.zone))}` : ''}</small></span><span class="val"><small>Clean water</small>${Math.round(r.clean * 100)}%</span></li>`; }).join(''));
+  put($('zones'), S.floor.zones.map((z) => { const q = zoneSummary(S, z.id);
+    return `<li class="row"><span class="badge">${z.id}</span><span><b>${esc(z.name)}</b><small>${q.lastClean === null ? 'Not cleaned yet' : `Cleaned ${hm(q.lastClean)}`}${q.reachPct < 100 ? `. ${q.reachPct}% reachable` : ''}</small></span><span class="val"><small>Biofilm</small>${q.before === null ? '–' : `${Math.round(q.before)} → ${Math.round(q.after)}<span class="wipe"><i style="width:${q.after}%"></i></span>`}</span></li>`; }).join(''));
+  if (chosen) renderDetail();
 }
+const press = (box, on) => { let hit; for (const b of box.children) { const v = on(b); if ((b.getAttribute('aria-pressed') === 'true') !== v || !b.hasAttribute('aria-pressed')) b.setAttribute('aria-pressed', v); if (v) hit = b; } slide(box, hit); };
+const slide = (box, b = box.querySelector('[aria-pressed=true]')) => { if (b?.offsetWidth) { box.style.setProperty('--x', `${b.offsetLeft}px`); box.style.setProperty('--w', `${b.offsetWidth}px`); } };
 function renderControls() {
-  document.querySelectorAll('#speed button').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.s === speed));
-  document.querySelectorAll('#layer button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.l === pref.layer));
-  const L = LAYERS[pref.layer]; $('mapnote').textContent = L.key === 'wet' && !S.floor.drain.includes(1) ? 'Water depth when a rover last passed, before it was recovered.' : L.note;
-  $('scale').innerHTML = `${L.ends[0]} <i style="background:linear-gradient(90deg,${[0, 0.5, 1].map((f) => css(ramp(f, C.floor)))})"></i> ${L.ends[1]}`;
-  $('speed').hidden = $('skip').hidden = !ses;
-  $('source').textContent = ses ? `Simulated rovers, ${S.header.name}` : `Telemetry file: ${S.header.name}`;
+  press($('layer'), (b) => b.dataset.l === pref.layer);
+  const L = LAYERS[pref.layer], c = (f) => `rgb(${shade(L, L.lo + (L.hi - L.lo) * f, map.dark()).map((v, k) => k === 3 ? v / 255 : v).join(',')})`;
+  put($('scale'), `${L.ends[0]}<i style="background:linear-gradient(90deg,${[0, 0.25, 0.5, 1].map(c).join(',')})"></i>${L.ends[1]}`);
+  $('playpause').innerHTML = icon(playing ? 'pause' : 'play'); $('playpause').setAttribute('aria-label', playing ? 'Pause' : 'Play'); $('fast').setAttribute('aria-pressed', fast);
+  for (const id of ['playpause', 'fast', 'skip']) $(id).hidden = !ses; $('clock').style.padding = ses ? '' : '10px 14px';
+  $('source').textContent = ses ? `${S.header.name}, simulated` : `${S.header.name}, from a file`;
 }
 
 // ---------- records ----------
-let recSig = '';
-function zoneFilter() {
-  const f = $('f-zone'), v = f.value; f.innerHTML = '<option value="">All zones</option>' + S.floor.zones.map((z) => `<option>${z.id}</option>`).join('');
-  f.value = S.floor.byId[v] ? v : '';
-}
-const KIND = { clean: 'Full clean', patrol: 'Leak patrol', incident: 'Alert closed', signoff: 'Sign-off' };
-function recText(r) {
-  const b = r.body;
-  if (b.kind === 'clean') return `Biofilm ${b.bioBefore} to ${b.bioAfter}. ${fmt(b.cleanedSqft)} of ${fmt(b.zoneSqft)} sq ft cleaned${b.reachSqft < b.zoneSqft ? `; ${fmt(b.zoneSqft - b.reachSqft)} sq ft is under racks too low to enter` : ''}. HOCl ${b.hoclPpm} ppm, UV-C ${b.uvcDose} mJ/cm².`;
+let recSig = ''; const openRec = new Set();
+const KIND = { clean: 'Full clean', patrol: 'Leak patrol', incident: 'Alert closed', signoff: 'Signed off' };
+const compare = (b) => { const z = S.floor.byId[b.zone]; return `<figure class="cmp" data-pass="${esc(b.pass)}" style="--ar:${z.w}/${z.h}"><canvas></canvas><canvas></canvas><input type="range" min="0" max="100" value="50" aria-label="Slide between before and after"><figcaption><span>Before ${Math.round(b.bioBefore)}</span><span>After ${Math.round(b.bioAfter)}</span></figcaption></figure>`; };
+function recText(b) {
+  if (b.kind === 'clean') return `Biofilm went from ${b.bioBefore} to ${b.bioAfter}. ${fmt(b.cleanedSqft)} of ${fmt(b.zoneSqft)} sq ft cleaned${b.reachSqft < b.zoneSqft ? `; ${fmt(b.zoneSqft - b.reachSqft)} sq ft could not be reached` : ''}. HOCl ${b.hoclPpm} ppm, UV-C ${b.uvcDose} mJ/cm².`;
   if (b.kind === 'patrol') return `${fmt(b.seenSqft)} sq ft checked for water, humidity and CO₂. ${b.waterGal} gal recovered.`;
   if (b.kind === 'incident') return `${b.outcome === 'verified' ? 'Repaired and confirmed by a rover' : 'Cleared without a repair'}, ${span(b.end - b.start)} after it was found.${b.note ? ` ${b.note}.` : ''}${b.by ? ` Handled by ${b.by}.` : ''}`;
   return `${b.by} signed record ${b.ref}.`;
 }
-function renderRecords() {
-  const k = $('f-kind').value, z = $('f-zone').value, all = S.records;
-  const list = all.filter((r) => (!z || r.body.zone === z) && (!k || (k === 'unsigned' ? r.body.kind === 'clean' && !signedBy(S, r.seq) : r.body.kind === k))).reverse();
-  const sig = `${S.header.base}|${all.length}|${all.at(-1)?.hash}|${k}|${z}`; if (sig === recSig) return; recSig = sig;
-  const waiting = all.filter((r) => r.body.kind === 'clean' && !signedBy(S, r.seq)).length, bad = firstBroken(all);
-  $('rechead').textContent = waiting ? `${waiting} full clean${waiting > 1 ? 's' : ''} waiting for a signature` : all.length ? 'Every full clean is signed' : 'No records yet';
-  $('chain').textContent = bad ? `Record ${bad} does not match its hash. The log has been altered from there on.` : `All ${all.length} records match their hashes.`;
-  $('chain').className = bad ? 'hot' : 'okc';
-  $('reclist').innerHTML = list.slice(0, 200).map((r) => { const b = r.body, by = b.kind === 'clean' && signedBy(S, r.seq);
-    return `<article class="rec"><span class="seq">${r.seq}</span><div><h3>${KIND[b.kind]}, zone ${b.zone}</h3><small>${b.start === undefined ? dhm(b.end) : `${dhm(b.start)} to ${hm(b.end)}`}${b.rover ? `, ${esc(b.rover)}` : ''}</small>
-    ${b.sterilized === false ? '<p class="hot"><b>Entered from another zone without sterilizing</b></p>' : ''}</div>
-    <div><p>${esc(recText(r))}</p><code title="${r.hash}">${r.hash.slice(0, 16)}</code>${b.kind === 'clean' ? `<div class="acts">${by ? `<p class="okc"><b>Signed by ${esc(by)}</b></p>` : `<button data-sign="${r.seq}">Sign off</button>`}</div>` : ''}</div>
-    ${b.kind === 'clean' ? `<div class="maps" data-pass="${esc(b.pass)}"><div><canvas></canvas>Before</div><div><canvas></canvas>After</div></div>` : ''}</article>`; }).join('') || '<p>Nothing matches these filters.</p>';
-  if (list.length > 200) $('reclist').insertAdjacentHTML('beforeend', `<p class="note">Showing the newest 200 of ${list.length}. The CSV has all of them.</p>`);
-  document.querySelectorAll('.maps').forEach((m) => { const p = S.passes[m.dataset.pass]; if (!p) return; const zn = S.floor.byId[p.zone];
-    [p.before, p.after].forEach((src, q) => { const g = Object.assign(m.querySelectorAll('canvas')[q], { width: zn.w, height: zn.h }).getContext('2d'), { W } = S.floor;
-      zn.cells.forEach((i) => { const v = src[i]; g.fillStyle = css(v === undefined ? C.mute : ramp(Math.min(1, v / 80), C.floor)); g.fillRect((i % W) - zn.x0, ((i / W) | 0) - zn.y0, 1, 1); }); }); });
+function paintCompare(root) {
+  root.querySelectorAll('.cmp').forEach((el) => {
+    const p = S.passes[el.dataset.pass]; if (!p) return; const z = S.floor.byId[p.zone], { W } = S.floor, px = document.createElement('canvas'); px.width = z.w; px.height = z.h;
+    const x = px.getContext('2d'); [p.before, p.after].forEach((src, k) => {
+      const pic = x.createImageData(z.w, z.h); const no = map.dark() ? [74, 78, 74, 255] : [203, 206, 200, 255]; // gray: not cleaned, so nothing to compare
+      z.cells.forEach((i) => { pic.data.set(src[i] === undefined ? no : shade(LAYERS.bio, src[i], map.dark()), (((i / W | 0) - z.y0) * z.w + (i % W) - z.x0) * 4); }); x.putImageData(pic, 0, 0);
+      const c = el.children[k]; c.width = z.w * 12; c.height = z.h * 12; const g = c.getContext('2d'); g.fillStyle = map.dark() ? '#292c29' : '#f4f5f1'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = 'high'; g.drawImage(px, 0, 0, c.width, c.height);
+    });
+  });
 }
+const warn = (b) => b.sterilized === false ? '<p class="hot"><b>Entered from another zone without sterilizing</b></p>' : '';
+function renderRecords() {
+  const k = $('f-kind').value, z = $('f-zone').value, all = S.records, sig = `${S.header.base}|${all.length}|${all.at(-1)?.hash}|${k}|${z}|${map.dark()}`; if (sig === recSig) return; recSig = sig;
+  const wait = all.filter((r) => r.body.kind === 'clean' && !signedBy(S, r.seq)), bad = firstBroken(all);
+  $('rechead').textContent = wait.length ? `${plural(wait.length, 'clean')} to sign` : all.length ? 'All signed' : 'No records yet';
+  $('chain').textContent = bad ? `Record ${bad} does not match its hash. The log was altered from there on.` : `All ${all.length} records are intact.`; $('chain').className = bad ? 'hot' : '';
+  put($('tosign'), wait.slice(-12).reverse().map((r) => `<li>${compare(r.body)}<span><b>${esc(zname(r.body.zone))}</b><small>${day(r.body.end)}, ${hm(r.body.start)} to ${hm(r.body.end)}. ${r.body.cleanedSqft < r.body.zoneSqft ? `${fmt(r.body.zoneSqft - r.body.cleanedSqft)}&nbsp;sq&nbsp;ft in gray was not cleaned.` : 'Whole zone cleaned.'}</small>${warn(r.body)}</span><button class="go" id="sg-${r.seq}" data-sign="${r.seq}">Sign</button></li>`).join(''));
+  const list = all.filter((r) => (!z || r.body.zone === z) && (!k || r.body.kind === k)).reverse();
+  put($('reclist'), list.slice(0, 200).map((r) => { const b = r.body, by = b.kind === 'clean' && signedBy(S, r.seq);
+    return `<li><details data-seq="${r.seq}" ${openRec.has(r.seq) ? 'open' : ''}><summary><span class="badge">${b.kind === 'patrol' ? icon('water') : b.kind === 'clean' ? esc(b.zone) : icon('ok')}</span><span><b>${KIND[b.kind]}</b><small>${esc(zname(b.zone))}${b.rover ? `, rover ${esc(b.rover.replace(/^R(?=\d)/, ''))}` : ''}${by ? `. Signed by ${esc(by)}` : ''}</small></span><time>${hm(b.end)}</time></summary>
+      <p>${esc(recText(b))}</p>${warn(b)}${b.kind === 'clean' ? compare(b) : ''}<code>Record ${r.seq}, ${day(b.end)}. ${r.hash}</code></details></li>`; }).join('') || '<li><p>Nothing matches these filters.</p></li>');
+  if (list.length > 200) $('reclist').insertAdjacentHTML('beforeend', `<li class="fine">Showing the newest 200 of ${list.length}. The CSV has all of them.</li>`);
+  paintCompare($('v-records'));
+}
+function zoneFilter() { const f = $('f-zone'), v = f.value; f.innerHTML = '<option value="">All zones</option>' + S.floor.zones.map((z) => `<option value="${z.id}">${esc(z.name)}</option>`).join(''); f.value = S.floor.byId[v] ? v : ''; }
 
-// ---------- fleet plan ----------
+// ---------- fleet ----------
 const clonePlan = () => JSON.parse(JSON.stringify(DEFAULT_PLAN));
 let plan = { ...clonePlan(), ...store.get(PLAN) };
-const INPUTS = [['underPct', 'Share of floor under racks, %', 0, 100], ['hours', 'Hours a day rovers may clean', 1, 24], ['manualHours', 'Hours a week spent cleaning under benches now', 0, 2000], ['wage', 'Loaded wage, $ per hour', 0, 200], ['price', 'Subscription, $ per rover per month', 0, 50000]];
+const INPUTS = [['underPct', 'Floor under racks, %', 0, 100, 100], ['hours', 'Cleaning hours a day', 1, 24, 24], ['manualHours', 'Hand-cleaning hours a week today', 0, 300, 2000], ['wage', 'Wage with overhead, $ an hour', 0, 80, 200], ['price', 'Subscription, $ per rover a month', 0, 5000, 50000]];
+const track = (el) => el.style.setProperty('--p', `${(100 * (el.value - el.min)) / (el.max - el.min)}%`);
 function buildPlanForm() {
-  $('planzones').innerHTML = plan.zones.map((z, k) => `<tr><td><input id="z${k}n" data-z="${k}" data-f="name" maxlength="40" aria-label="Zone ${k + 1} name" value="${esc(z.name)}"></td><td><input id="z${k}s" data-z="${k}" data-f="sqft" type="number" min="0" max="5000000" step="500" aria-label="Zone ${k + 1} square feet" value="${+z.sqft}"></td><td><input id="z${k}c" data-z="${k}" data-f="clearanceIn" type="number" min="0" max="100" step="0.25" aria-label="Zone ${k + 1} clearance in inches" value="${+z.clearanceIn}"></td><td><button type="button" data-rm="${k}" aria-label="Remove zone ${k + 1}">×</button></td></tr>`).join('');
-  $('planinputs').innerHTML = INPUTS.map(([k, l, lo, hi]) => `<label>${l}<input id="p-${k}" data-p="${k}" type="number" min="${lo}" max="${hi}" step="any" value="${+plan[k]}"></label>`).join('');
+  $('planzones').innerHTML = plan.zones.map((z, k) => `<tr><td><input id="z${k}n" data-z="${k}" data-f="name" maxlength="40" aria-label="Zone ${k + 1} name" value="${esc(z.name)}"></td><td><input id="z${k}s" data-z="${k}" data-f="sqft" type="number" inputmode="numeric" min="0" max="5000000" step="500" aria-label="Zone ${k + 1} square feet" value="${+z.sqft}"></td><td><input id="z${k}c" data-z="${k}" data-f="clearanceIn" type="number" inputmode="decimal" min="0" max="100" step="0.25" aria-label="Zone ${k + 1} clearance in inches" value="${+z.clearanceIn}"></td><td><button type="button" data-rm="${k}" aria-label="Remove zone ${k + 1}">×</button></td></tr>`).join('');
+  $('planinputs').innerHTML = INPUTS.map(([k, l, lo, hi, cap]) => `<li><label for="p-${k}">${l}</label><input id="p-${k}" data-p="${k}" type="number" inputmode="decimal" min="${lo}" max="${cap}" step="any" value="${+plan[k]}"><input id="r-${k}" data-p="${k}" type="range" min="${lo}" max="${hi}" step="1" value="${+plan[k]}" aria-label="${l}"></li>`).join('');
+  $('planinputs').querySelectorAll('[type=range]').forEach(track);
 }
 function drawElev() {
   const w = $('elev').clientWidth; if (!w) return;
   // Side view: rack beam at its true height with both bodies under it, one vertical scale.
-  const small = w < 620, lw = small ? 0 : 170, v = 4, span = w - lw - 52, bw = (span - 36) / 2;
-  let y = 0;
+  const small = w < 620, lw = small ? 0 : 180, v = small ? 4 : 4.6, sp = w - lw - 54, bw = (sp - 36) / 2; let y = 0;
   const rows = plan.zones.map((z) => {
-    const hb = Math.max(2, Math.min(20, z.clearanceIn)) * v; y += Math.max(hb, 8.5 * v) + (small ? 46 : 24);
-    const body = (h, x) => { const ok = z.clearanceIn >= h + MARGIN_IN, top = y - h * v, bh = (h - 1.2) * v;
-      return `<rect x="${x}" y="${top}" width="${bw}" height="${bh}" rx="4" fill="${ok ? '#ffd21f' : 'none'}" stroke="${ok ? '#13211b' : 'var(--crit)'}" stroke-width="1.5" ${ok ? '' : 'stroke-dasharray="5 4"'}/>${ok ? [0.12, 0.88].map((f) => `<circle cx="${x + bw * f}" cy="${y - 5}" r="5" fill="#13211b" stroke="var(--bg)"/>`).join('') : ''}<text x="${x + bw / 2}" y="${top + bh / 2 + 5}" text-anchor="middle" font-size="14" font-weight="600" fill="${ok ? '#13211b' : 'var(--crit)'}">${h} in ${ok ? 'fits' : small ? 'too tall' : 'does not fit'}</text>`; };
-    return `<text x="0" y="${small ? y - Math.max(hb, 8.5 * v) - 12 : y - 12}" font-size="16" font-weight="600" fill="var(--ink)">${esc(z.name.slice(0, 22))}</text><rect x="${lw}" y="${y}" width="${span}" height="2" fill="var(--mute)"/>${body(7, lw + 12)}${body(8.5, lw + 24 + bw)}<rect x="${lw}" y="${y - hb - 5}" width="${span}" height="5" fill="var(--wall)"/><text x="${lw + span + 6}" y="${y - hb + 3}" font-size="14" fill="var(--ink)">${+z.clearanceIn} in</text>`;
+    const hb = Math.max(2, Math.min(20, z.clearanceIn)) * v; y += Math.max(hb, 8.5 * v) + (small ? 48 : 30);
+    const body = (h, x) => { const ok = z.clearanceIn >= h + MARGIN_IN, top = y - h * v, bh = (h - 1.2) * v, c = ok ? 'var(--tint)' : 'none';
+      return `<rect x="${x}" y="${top}" width="${bw}" height="${bh}" rx="9" fill="${c}" ${ok ? '' : 'stroke="var(--crit)" stroke-width="1.5" stroke-dasharray="4 4"'}/>${ok ? [0.12, 0.88].map((f) => `<circle cx="${x + bw * f}" cy="${y - 5}" r="5" fill="var(--ink)"/>`).join('') : ''}<text x="${x + bw / 2}" y="${top + bh / 2 + 5}" text-anchor="middle" font-size="14" font-weight="600" fill="${ok ? 'var(--ontint)' : 'var(--crit)'}">${h} in ${ok ? 'fits' : 'too tall'}</text>`; };
+    return `<text x="0" y="${small ? y - Math.max(hb, 8.5 * v) - 14 : y - 14}" font-size="16" font-weight="600" fill="var(--ink)">${esc(z.name.slice(0, 22))}</text><rect x="${lw}" y="${y}" width="${sp}" height="1" fill="var(--line)"/>${body(7, lw + 12)}${body(8.5, lw + 24 + bw)}<rect x="${lw}" y="${y - hb - 6}" width="${sp}" height="6" rx="3" fill="var(--wall)"/><text x="${lw + sp + 8}" y="${y - hb + 2}" font-size="14" fill="var(--mute)">${+z.clearanceIn} in</text>`;
   }).join('');
-  $('elev').innerHTML = `<svg height="${y + 6}" role="img" aria-label="Clearance of each zone against both chassis heights">${rows}</svg>`;
-}
-function renderPlan() {
-  const a = planFor(plan, '7'), b = planFor(plan, '8.5'), best = recommend(plan), rest = best.chassis.id === '7' ? b : a, bi = best.chassis.id === '7' ? 0 : 1;
-  $('planhead').textContent = best.units ? `${best.units} rover${best.units > 1 ? 's' : ''} on the ${best.chassis.id} in chassis` : 'Add some floor to size a fleet';
-  const less = rest.missed - best.missed;
-  const why = less > 1 ? `It reaches ${fmt(less)} sq ft that the ${rest.chassis.id} in body cannot.`
-    : `Both bodies reach the same floor; this one needs ${best.units < rest.units ? 'fewer rovers' : `${rest.trips - best.trips} fewer dock trips a day`}.`;
-  $('planwhy').textContent = !best.units ? '' : `${why} ${best.net >= 0 ? `Labor saved covers the subscription with ${usd(best.net)} a month to spare.` : `Labor saved falls ${usd(-best.net)} a month short of the subscription, so avoided crop loss would have to make up the rest.`}`;
-  const rows = [['Floor reached', (p) => `${fmt(p.reached)} sq ft`], ['Left for hand cleaning', (p) => `${fmt(p.missed)} sq ft`], ['Rovers needed', (p) => p.units], ['Scrubbing time per tank', (p) => `${Math.round(p.tankMin)} min`], ['Dock trips a day, whole fleet', (p) => p.trips], ['Labor saved a month', (p) => usd(p.labor)], ['Subscription a month', (p) => usd(p.subscription)], ['Highest price labor alone pays for', (p) => `${usd(p.breakeven)} per rover`]];
-  $('compare').tBodies[0].innerHTML = rows.map(([l, f]) => `<tr><td>${l}</td>${[a, b].map((p, k) => `<td class="${k === bi ? 'best' : ''}">${f(p)}</td>`).join('')}</tr>`).join('');
-  $('assume').textContent = `Rovers clean every reachable square foot once a day. A 16 in squeegee at 1 ft/s nets ${RATES.cleanSqftMin} sq ft a minute after overlap and turns, using ${RATES.galPer1000Sqft} gallon per 1,000 sq ft. The 7 in body carries ${a.chassis.tankGal} gal and the 8.5 in body ${b.chassis.tankGal} gal. A dock stop takes ${RATES.serviceMin} minutes; the battery runs ${RATES.batteryMin} minutes and refills in ${RATES.chargeMin}, partly during those stops. On these figures charging, not tank size, sets the pace, so a bigger tank means fewer dock trips but no more floor per hour. A rack needs ${MARGIN_IN} in more than the chassis height. Labor saved is today's hours times the share of floor reached. These are design estimates, and the wage, hours and subscription are example figures: replace them with pilot measurements.`;
-  const own = linked();
-  $('applyplan').textContent = own ? `Run these clearances on ${S.header.name}` : 'Run the first four zones on the example floor';
-  $('applyplan').disabled = !own && plan.zones.length < 4;
-  $('applymsg').textContent = `This restarts the simulated night with the ${best.chassis.id} in body and these clearances. The map keeps its own zone sizes.`;
-  drawElev();
+  $('elev').innerHTML = `<svg height="${y + 6}" role="img" aria-label="Clearance of each zone against both body heights">${rows}</svg>`;
 }
 // True while the plan's zones were filled in from the imported floor now on the map.
 const linked = () => Boolean(S.header.layout && plan.from && plan.from === S.header.name && plan.zones.some((z) => S.floor.byId[z.id]));
+function renderPlan() {
+  const a = planFor(plan, '7'), b = planFor(plan, '8.5'), best = recommend(plan), rest = best.chassis.id === '7' ? b : a, bi = best.chassis.id === '7' ? 0 : 1, less = rest.missed - best.missed, own = linked();
+  $('planhead').textContent = best.units ? `${plural(best.units, 'rover')}, ${best.chassis.id} in body` : 'Add some floor';
+  $('planwhy').textContent = !best.units ? 'Give a zone some square feet to size a fleet.' : `${less > 1 ? `It reaches ${fmt(less)} sq ft that the ${rest.chassis.id} in body cannot.` : `Both bodies reach the same floor; this one needs ${best.units < rest.units ? 'fewer rovers' : `${rest.trips - best.trips} fewer dock trips a day`}.`} ${best.net >= 0 ? `Labor saved covers the subscription with ${usd(best.net)} a month to spare.` : `Labor saved falls ${usd(-best.net)} a month short of the subscription.`}`;
+  const rows = [['Floor reached', (p) => `${fmt(p.reached)} sq ft`], ['Left to clean by hand', (p) => `${fmt(p.missed)} sq ft`], ['Rovers', (p) => p.units], ['Scrubbing per tank', (p) => `${Math.round(p.tankMin)} min`], ['Dock trips a day', (p) => p.trips], ['Labor saved a month', (p) => usd(p.labor)], ['Subscription a month', (p) => usd(p.subscription)], ['Top price labor alone covers, per rover', (p) => usd(p.breakeven)]];
+  put($('compare').tBodies[0], rows.map(([l, f]) => `<tr><td>${l}</td>${[a, b].map((p, k) => `<td class="${k === bi ? 'best' : ''}">${f(p)}</td>`).join('')}</tr>`).join(''));
+  [...$('compare').tHead.rows[0].cells].forEach((c, k) => { c.className = k === bi + 1 ? 'best' : ''; });
+  $('assume').textContent = `Rovers clean every reachable square foot once a day. A 16 in squeegee at 1 ft/s nets ${RATES.cleanSqftMin} sq ft a minute after overlap and turns, using ${RATES.galPer1000Sqft} gallon per 1,000 sq ft. The 7 in body carries ${a.chassis.tankGal} gal and the 8.5 in body ${b.chassis.tankGal} gal. A dock stop takes ${RATES.serviceMin} minutes; the battery runs ${RATES.batteryMin} minutes and refills in ${RATES.chargeMin}, partly during those stops. On these figures charging, not tank size, sets the pace. A rack needs ${MARGIN_IN} in more than the body height. Labor saved is today's hours times the share of floor reached. These are design estimates, and the wage, hours and subscription are examples: replace them with pilot measurements.`;
+  $('applyplan').textContent = own ? `Run on ${S.header.name}` : 'Run on the example floor'; $('applyplan').disabled = !own && plan.zones.length < 4;
+  $('applymsg').textContent = `Restarts the simulated night with the ${best.chassis.id} in body and ${own ? 'these' : 'the first four'} clearances. The map keeps its own zone sizes.`;
+  drawElev();
+}
 const planChanged = () => { store.set(PLAN, plan); renderPlan(); };
 
-// ---------- wiring ----------
+// ---------- views ----------
 const VIEWS = ['floor', 'records', 'fleet', 'setup'];
-function view() {
-  const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'floor';
-  for (const k of VIEWS) $(`v-${k}`).hidden = k !== v;
-  document.querySelectorAll('nav a').forEach((a) => a.hash === `#${v}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  return v;
+const view = () => { const v = location.hash.slice(1); return VIEWS.includes(v) ? v : 'floor'; };
+function render() { const v = view(); if (v === 'floor') renderFloor(); else if (v === 'records') renderRecords(); }
+function show() {
+  const v = view(); for (const k of VIEWS) $(`v-${k}`).hidden = k !== v;
+  document.querySelectorAll('#bar nav a').forEach((a) => a.hash === `#${v}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  zoneFilter(); render(); renderControls(); if (v === 'floor') settle(); if (v === 'fleet') renderPlan(); if (v === 'setup') { setup.show(); slide($('tools')); }
 }
-function render() { const v = view(); if (v === 'floor') { renderFloor(); drawMap(); } else if (v === 'records') renderRecords(); }
-function show() { zoneFilter(); render(); renderControls(); const v = view(); if (v === 'fleet') renderPlan(); if (v === 'setup') setup.show(); }
-addEventListener('hashchange', () => { show(); scrollTo(0, 0); });
-$('speed').onclick = (e) => { const b = e.target.closest('button'); if (b) { speed = +b.dataset.s; renderControls(); persist(); } };
-$('skip').onclick = () => { runTo(ses, ses.sim.tick + 600); persist(); render(); };
-$('layer').onclick = (e) => { const b = e.target.closest('button'); if (b) { pref.layer = b.dataset.l; savePref(); renderControls(); drawMap(); } };
-$('map').addEventListener('pointermove', tip); $('map').addEventListener('pointerdown', tip); $('map').addEventListener('pointerleave', () => { $('tip').hidden = true; });
-$('alerts').addEventListener('click', (e) => {
-  const id = e.target.closest('.alert')?.dataset.a, d = e.target.closest('[data-do]')?.dataset.do; if (!d) return;
-  alertSig = '';
-  if (d === 'ack') { act({ type: 'ack', alert: id, by: pref.signer || 'Floor crew' }); return; }
-  fixing = d === 'fix' ? id : null; renderAlerts(); if (fixing) $('fixby').focus();
-});
-$('alerts').addEventListener('submit', (e) => {
-  e.preventDefault(); const by = $('fixby').value.trim(), note = $('fixnote').value.trim().replace(/\.+$/, ''); if (!by) return;
-  const alert = fixing; pref.signer = by; $('signer').value = by; savePref(); fixing = null; alertSig = '';
-  act({ type: 'repair', alert, by, ...(note ? { note } : {}) });
-});
-$('alerts').addEventListener('toggle', (e) => { const id = e.target.closest('.alert')?.dataset.a; if (id) openDetails[e.target.open ? 'add' : 'delete'](id); }, true);
-for (const t of ['pointerover', 'focusin']) $('alerts').addEventListener(t, (e) => { focusAlert = e.target.closest('.alert')?.dataset.a ?? null; });
-$('alerts').addEventListener('pointerleave', () => { focusAlert = null; });
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+addEventListener('hashchange', () => { if (!document.startViewTransition || still.matches) { show(); return; } const t = document.startViewTransition(show); for (const p of [t.ready, t.finished]) p.catch(() => {}); });
+const fresh = () => { closeAlert(false); recSig = ''; openRec.clear(); boost = 0; map.reset(); show(); };
+const goFloor = () => { if (view() === 'floor') show(); else location.hash = '#floor'; };
 
-$('signer').value = pref.signer; $('signer').oninput = (e) => { pref.signer = e.target.value.trim(); savePref(); };
-$('f-kind').onchange = $('f-zone').onchange = renderRecords;
-$('reclist').onclick = (e) => {
-  const seq = +e.target.closest('[data-sign]')?.dataset.sign; if (!seq) return;
-  if (!pref.signer) { $('recmsg').textContent = 'Enter your name under "Sign as" first.'; $('signer').focus(); return; }
-  act({ type: 'signoff', ref: seq, by: pref.signer }); $('recmsg').textContent = `Record ${seq} signed by ${pref.signer}.`;
+$('playpause').onclick = () => { playing = !playing; renderControls(); persist(); };
+$('fast').onclick = () => { fast = !fast; playing = true; renderControls(); };
+$('skip').onclick = () => { boost += 600; }; // plays the hour as a time-lapse
+$('layer').onclick = (e) => { const b = e.target.closest('button'); if (b) { pref.layer = b.dataset.l; savePref(); map.dirty(); renderControls(); } };
+$('zin').onclick = () => map.zoom(1.6); $('zout').onclick = () => map.zoom(1 / 1.6); $('zfit').onclick = () => map.fit();
+$('alerts').onclick = (e) => { const id = e.target.closest('[data-a]')?.dataset.a; if (id) openAlert(id); };
+$('detail').onclick = (e) => {
+  const id = e.target.closest('button')?.id; if (id === 'back') closeAlert();
+  if (id === 'ack') act({ type: 'ack', alert: chosen, by: pref.signer || 'Floor crew' });
+  if (id === 'fix') { $('fixby').value = pref.signer; $('fixnote').value = ''; $('fixnote').placeholder = S.alerts.find((a) => a.id === chosen).kind === 'air' ? 'Moved a circulation fan' : 'Replaced a clogged dripper'; $('fixdlg').showModal(); }
 };
-async function copy(text, msg, done) {
-  try { await navigator.clipboard.writeText(text); $(msg).textContent = done; } catch { $(msg).textContent = 'The browser blocked copying. Click the page once and try again.'; }
-}
+panel.addEventListener('keydown', (e) => { if (e.key === 'Escape' && chosen) closeAlert(); });
+$('fixcancel').onclick = () => $('fixdlg').close(); $('fixdlg').addEventListener('click', (e) => { if (e.target === $('fixdlg')) $('fixdlg').close(); });
+let signing = null;
+$('fixform').addEventListener('submit', (e) => {
+  e.preventDefault(); const by = $('fixby').value.trim(), note = $('fixnote').value.trim().replace(/\.+$/, ''); if (!by || !chosen) return;
+  pref.signer = by; savePref(); $('fixdlg').close(); act({ type: 'repair', alert: chosen, by, ...(note ? { note } : {}) });
+});
+
+const sign = (seq) => { act({ type: 'signoff', ref: seq, by: pref.signer }); $('recmsg').textContent = `Record ${seq} signed by ${pref.signer}.`; };
+$('f-kind').onchange = $('f-zone').onchange = renderRecords; $('filters').onsubmit = (e) => e.preventDefault();
+$('tosign').onclick = (e) => {
+  const seq = +e.target.closest('[data-sign]')?.dataset.sign; if (!seq) return;
+  if (pref.signer) sign(seq); else { signing = seq; $('signdlg').showModal(); }
+};
+$('v-records').addEventListener('input', (e) => { const c = e.target.closest('.cmp'); if (c) c.style.setProperty('--x', `${e.target.value}%`); });
+$('reclist').addEventListener('toggle', (e) => { const q = +e.target.dataset.seq; if (q) openRec[e.target.open ? 'add' : 'delete'](q); }, true);
+$('signform').addEventListener('submit', (e) => { e.preventDefault(); const by = $('signer').value.trim(); if (!by) return; pref.signer = by; savePref(); $('signdlg').close(); sign(signing); });
+$('signcancel').onclick = () => $('signdlg').close();
+async function copy(text, msg, done) { try { await navigator.clipboard.writeText(text); $(msg).textContent = done; } catch { $(msg).textContent = 'The browser blocked copying. Click the page once and try again.'; } }
 $('copycsv').onclick = () => copy(toCsv(S.records, iso), 'recmsg', `${S.records.length} records copied. Paste them into a spreadsheet.`);
 $('copytel').onclick = () => copy(toJsonl(S), 'filemsg', `${fmt(S.events.length)} events copied.`);
 if (window.top === window) { // embedded viewers block downloads and printing
   $('dlcsv').hidden = $('printrec').hidden = false; $('printrec').onclick = () => print();
   $('dlcsv').onclick = () => { const u = URL.createObjectURL(new Blob(['\ufeff', toCsv(S.records, iso)], { type: 'text/csv' })); Object.assign(document.createElement('a'), { href: u, download: `underbench-records-${S.header.base}.csv` }).click(); setTimeout(() => URL.revokeObjectURL(u), 5000); };
 }
-const fresh = () => { fixing = null; alertSig = recSig = ''; for (const k in pos) delete pos[k]; show(); };
 $('file').onchange = async (e) => {
   const file = e.target.files[0]; e.target.value = ''; if (!file) return;
   try { S = fromJsonl(await file.text()); ses = null; fresh(); $('filemsg').textContent = `Loaded ${fmt(S.events.length)} events from ${file.name}.`; } catch (err) { $('filemsg').textContent = `Could not load ${file.name}. ${err.message}`; }
@@ -300,10 +267,10 @@ $('reset').onclick = () => { newNight(S.header.layout ? { layout: S.header.layou
 $('planform').addEventListener('submit', (e) => e.preventDefault());
 $('planform').addEventListener('input', ({ target: q }) => {
   const n = Math.min(+q.max || 0, Math.max(+q.min || 0, +q.value || 0));
-  if (q.dataset.p) plan[q.dataset.p] = n; else if (q.dataset.z) plan.zones[+q.dataset.z][q.dataset.f] = q.dataset.f === 'name' ? q.value : n;
+  if (q.dataset.p) { plan[q.dataset.p] = n; const o = $(`${q.type === 'range' ? 'p' : 'r'}-${q.dataset.p}`); o.value = n; track($(`r-${q.dataset.p}`)); } else if (q.dataset.z) plan.zones[+q.dataset.z][q.dataset.f] = q.dataset.f === 'name' ? q.value : n;
   planChanged();
 });
-$('planform').addEventListener('change', ({ target: q }) => { if (q.dataset.p) q.value = plan[q.dataset.p]; else if (q.type === 'number') q.value = plan.zones[+q.dataset.z][q.dataset.f]; });
+$('planform').addEventListener('change', ({ target: q }) => { if (q.type !== 'number') return; q.value = q.dataset.p ? plan[q.dataset.p] : plan.zones[+q.dataset.z][q.dataset.f]; });
 $('planzones').onclick = (e) => { const k = e.target.closest('[data-rm]')?.dataset.rm; if (k !== undefined) { plan.zones.splice(+k, 1); buildPlanForm(); planChanged(); } };
 $('addzone').onclick = () => { plan.zones.push({ id: `Z${plan.zones.length}`, name: 'New zone', sqft: 10000, clearanceIn: 12 }); buildPlanForm(); planChanged(); $(`z${plan.zones.length - 1}n`).select(); };
 $('fromfloor').onclick = () => {
@@ -314,29 +281,30 @@ $('fromfloor').onclick = () => {
 $('resetplan').onclick = () => { plan = clonePlan(); buildPlanForm(); planChanged(); };
 $('applyplan').onclick = () => {
   const chassis = recommend(plan).chassis.id;
-  if (linked()) {
-    const by = Object.fromEntries(plan.zones.map((z) => [z.id, z])), l = S.header.layout;
-    useFloor({ ...l, zones: l.zones.map((z) => ({ ...z, clearanceIn: by[z.id]?.clearanceIn ?? z.clearanceIn })) }, chassis); return;
-  }
-  const zones = DEFAULT_ZONES.map((d, k) => ({ id: d.id, name: plan.zones[k].name.trim() || d.name, clearanceIn: plan.zones[k].clearanceIn }));
-  newNight({ zones, chassis }); persist(); fresh(); location.hash = '#floor';
+  if (linked()) { const by = Object.fromEntries(plan.zones.map((z) => [z.id, z])), l = S.header.layout; useFloor({ ...l, zones: l.zones.map((z) => ({ ...z, clearanceIn: by[z.id]?.clearanceIn ?? z.clearanceIn })) }, chassis); return; }
+  newNight({ zones: DEFAULT_ZONES.map((d, k) => ({ id: d.id, name: plan.zones[k].name.trim() || d.name, clearanceIn: plan.zones[k].clearanceIn })), chassis }); persist(); fresh(); goFloor();
 };
-new ResizeObserver(() => { if (!$('v-fleet').hidden) drawElev(); else if (!$('v-floor').hidden) drawMap(); }).observe(document.querySelector('main'));
-const retheme = () => { readColors(); recSig = ''; show(); };
+function useFloor(layout, chassis) { newNight({ layout, chassis }); persist(); fresh(); goFloor(); }
+
+const setup = initSetup({ current: () => S.header, copy, onUse: useFloor });
+$('tools').addEventListener('click', () => slide($('tools')));
+new ResizeObserver(() => { const v = view(); if (v === 'fleet') drawElev(); if (v === 'floor') { settle(); slide($('layer')); } if (v === 'setup') slide($('tools')); }).observe(document.querySelector('main'));
+const retheme = () => { map.colors(); show(); };
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
 new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
-function useFloor(layout, chassis) { newNight({ layout, chassis }); persist(); fresh(); location.hash = '#floor'; }
-const setup = initSetup({ current: () => S.header, copy, onUse: useFloor });
-readColors(); restore(); buildPlanForm(); show();
-document.fonts?.ready.then(drawMap);
+restore(); buildPlanForm(); map.reset(); show();
 let last = performance.now(), owed = 0, painted = 0;
 requestAnimationFrame(function frame(now) {
-  const dt = Math.min(0.25, (now - last) / 1000); last = now;
-  if (ses && speed) { owed += dt * speed * 10; while (owed >= 1) { ses.step(); owed--; } }
-  if (!$('v-floor').hidden) drawMap();
-  if (now - painted > 500) { painted = now; if (ses && speed) render(); }
+  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
+  if (ses) {
+    let n = 0; if (playing) { owed += dt * (fast ? 100 : 10); n = Math.floor(owed); owed -= n; }
+    const extra = Math.min(boost, 10); boost -= extra; n += extra;
+    if (n) { const seen = S.events.length; for (let k = 0; k < n; k++) ses.step(); if (S.events.length !== seen) map.dirty(); }
+    if (n && now - painted > (extra ? 120 : 400)) { painted = now; render(); }
+  }
+  if (view() === 'floor') map.frame(now, dt);
   requestAnimationFrame(frame);
 });
-setInterval(() => { if (ses && speed) persist(); }, 5000);
+setInterval(() => { if (ses && playing) persist(); }, 5000);
 addEventListener('pagehide', persist);

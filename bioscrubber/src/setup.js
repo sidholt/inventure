@@ -83,7 +83,7 @@ export function initSetup({ current, copy, onUse }) {
   let px = 1; // feet per screen pixel
   function paint() {
     const l = st.layout, svg = $('plan'), room = $('planwrap').clientWidth; if (!room) return;
-    const w = Math.min(room, 700 * l.widthFt / l.lengthFt); px = l.widthFt / w;
+    const w = Math.min(room, Math.max(320, innerHeight * 0.68) * l.widthFt / l.lengthFt); px = l.widthFt / w;
     svg.setAttribute('viewBox', `0 0 ${l.widthFt} ${l.lengthFt}`); svg.style.width = `${w}px`; svg.style.height = `${w * l.lengthFt / l.widthFt}px`; svg.dataset.tool = tool;
     let h = img && st.imgW ? `<image href="${img.src}" x="0" y="0" width="${st.imgW}" height="${st.imgW * img.ratio}" preserveAspectRatio="none" opacity="${$('imgon').checked ? 0.75 : 0}"/>` : '';
     for (const k of ['zones', 'racks', 'drains', 'walls']) l[k].forEach((q, i) => { h += rect(q, STYLE[k] + (sel?.k === k && sel.i === i ? ' on' : ''), `data-k="${k}" data-i="${i}"`); });
@@ -100,11 +100,11 @@ export function initSetup({ current, copy, onUse }) {
   function inspector() {
     const it = item(), l = st.layout;
     $('pick').innerHTML = '<option value="">Nothing selected</option>' + KINDS.map((k) => l[k].map((q, i) => `<option value="${k}:${i}" ${sel?.k === k && sel.i === i ? 'selected' : ''}>${k === 'zones' ? `Zone ${q.id}, ${esc(q.name)}` : `${ONE[k][0].toUpperCase()}${ONE[k].slice(1)} ${i + 1}`}</option>`).join('')).join('');
-    $('inspect').innerHTML = !it ? '' : `<div class="fields">${sel.k === 'zones' ? field('name', 'Name', it.name, 'maxlength="60"') + field('clearanceIn', 'Rack clearance, in', it.clearanceIn, 'type="number" step="0.25" min="0" max="200"') : ''}
-      ${field('x', 'From left, ft', it.x)}${field('y', 'From top, ft', it.y)}${it.w ? field('w', 'Width, ft', it.w) + field('h', 'Length, ft', it.h) : ''}</div>
-      <div class="acts"><button id="del">Delete</button></div>
-      <fieldset><legend>Repeat${sel.k === 'zones' ? ' with its racks' : ''}</legend><div class="fields"><label>Copies<input id="rn" type="number" min="1" max="100" value="1"></label><label>Gap, ft<input id="rg" type="number" min="0" step="2.5" value="${sel.k === 'racks' ? 5 : 0}"></label>
-      <label>Direction<select id="rd"><option value="d">Down</option><option value="a">Across</option></select></label></div><button id="rgo">Add copies</button></fieldset>`;
+    $('inspect').innerHTML = !it ? '' : `<fieldset class="fields">${sel.k === 'zones' ? field('name', 'Name', it.name, 'maxlength="60"') + field('clearanceIn', 'Rack clearance, in', it.clearanceIn, 'type="number" step="0.25" min="0" max="200"') : ''}
+      ${field('x', 'From left, ft', it.x)}${field('y', 'From top, ft', it.y)}${it.w ? field('w', 'Width, ft', it.w) + field('h', 'Length, ft', it.h) : ''}</fieldset>
+      <button id="del">Delete</button>
+      <fieldset class="fields" style="margin-top:24px"><legend>Repeat${sel.k === 'zones' ? ' with its racks' : ''}</legend><label>Copies<input id="rn" type="number" min="1" max="100" value="1"></label><label>Gap, ft<input id="rg" type="number" min="0" step="2.5" value="${sel.k === 'racks' ? 5 : 0}"></label>
+      <label>Direction<select id="rd"><option value="d">Down</option><option value="a">Across</option></select></label><button id="rgo" class="full">Add copies</button></fieldset>`;
     if (it?.w && it.h > it.w) $('rd').value = 'a';
   }
   function report() {
@@ -118,7 +118,7 @@ export function initSetup({ current, copy, onUse }) {
     document.querySelectorAll('#tools button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.t === tool));
     $('hint').textContent = HINT[tool]; $('undo').disabled = !past.length; $('redo').disabled = !future.length;
     for (const [id, v] of [['fname', l.name], ['fw', l.widthFt], ['fh', l.lengthFt]]) if (document.activeElement !== $(id)) $(id).value = v;
-    $('imgbox').hidden = !img; $('scalebox').hidden = !ruler;
+    $('imgbox').hidden = !img; $('scaleform').hidden = !ruler;
     paint(); inspector(); report();
   }
 

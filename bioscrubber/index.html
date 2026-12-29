@@ -2,109 +2,134 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Underbench floor console</title>
-<meta name="claude:search" content="Operator console for a low-profile floor-scrubbing rover fleet in indoor farms. Watch rovers on a live floor map, handle water-leak and stagnant-air alerts, sign tamper-evident cleaning records, size a fleet against rack clearances, and trace a floor plan image into a map. Green header, painted-concrete floor plan with yellow safety lines. Runs on a simulated night or a loaded telemetry file. Also: robot fleet dashboard, sanitation log, greenhouse leak monitor.">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&display=swap">
+<meta name="claude:search" content="Operator app for a low-profile floor-scrubbing rover fleet in indoor farms. Pan and zoom a live full-screen floor map, open leak and stagnant-air alerts, compare floors before and after cleaning, sign tamper-evident records, size a fleet against rack clearances, and trace a floor plan image into a map. Clean native look with system type, a side panel on desktop and a pull-up sheet on phones. Runs on a simulated night or a telemetry file. Also: robot fleet dashboard, sanitation log.">
+<meta name="theme-color" content="#f3f3f0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111211" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <div class="in">
-    <b class="logo">Underbench</b>
-    <nav aria-label="Views"><a href="#floor">Floor</a><a href="#records">Records</a><a href="#fleet">Fleet plan</a><a href="#setup">Map setup</a></nav>
-    <p id="source"></p>
-  </div>
+<svg hidden>
+  <symbol id="s-map" viewBox="0 0 24 24"><path d="M9 4 3.500 6.200v13.800L9 17.800m0-13.800 6 2.200m-6-2.200v13.800m6-11.600 5.500-2.200v13.800L15 20m0-13.800V20m0 0-6-2.200"/></symbol>
+  <symbol id="s-rec" viewBox="0 0 24 24"><path d="M6 3.500h12a1.500 1.500 0 0 1 1.500 1.500v14a1.500 1.500 0 0 1-1.500 1.500H6A1.500 1.500 0 0 1 4.500 19V5A1.500 1.500 0 0 1 6 3.500zM8.500 12.200l2.300 2.300 4.700-5"/></symbol>
+  <symbol id="s-plan" viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9M15 4.800a2.200 2.200 0 1 1 0 4.400 2.200 2.200 0 0 1 0-4.400zM9 14.800a2.200 2.200 0 1 1 0 4.400 2.200 2.200 0 0 1 0-4.400z"/></symbol>
+  <symbol id="s-set" viewBox="0 0 24 24"><path d="M4 20l1-4.500L16.200 4.300a1.700 1.700 0 0 1 2.400 0l1.100 1.100a1.700 1.700 0 0 1 0 2.400L8.500 19 4 20zM14 6.500l3.500 3.500"/></symbol>
+  <symbol id="s-water" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 3c3.600 4.600 6 7.800 6 11a6 6 0 0 1-12 0c0-3.200 2.400-6.400 6-11z"/></symbol>
+  <symbol id="s-air" viewBox="0 0 24 24"><path d="M3.500 9h10.200a2.700 2.700 0 1 0-2.600-3.500M3.500 13h14a2.700 2.700 0 1 1-2.600 3.500M3.500 17h7"/></symbol>
+  <symbol id="s-ok" viewBox="0 0 24 24"><path d="M5.500 12.500l4.300 4.300 8.700-9.600"/></symbol>
+  <symbol id="s-next" viewBox="0 0 24 24"><path d="M9.500 6l6 6-6 6"/></symbol>
+  <symbol id="s-back" viewBox="0 0 24 24"><path d="M14.500 6l-6 6 6 6"/></symbol>
+  <symbol id="s-pause" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7 5h3.500v14H7zM13.500 5H17v14h-3.500z"/></symbol>
+  <symbol id="s-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M8 4.800v14.400L19.500 12z"/></symbol>
+  <symbol id="s-in" viewBox="0 0 24 24"><path d="M12 5.500v13M5.500 12h13"/></symbol>
+  <symbol id="s-out" viewBox="0 0 24 24"><path d="M5.500 12h13"/></symbol>
+  <symbol id="s-fit" viewBox="0 0 24 24"><path d="M5 9.500V5h4.500M19 9.500V5h-4.500M5 14.500V19h4.500M19 14.500V19h-4.500"/></symbol>
+</svg>
+
+<header id="bar">
+  <strong>Underbench</strong>
+  <nav aria-label="Views">
+    <a href="#floor"><svg><use href="#s-map"/></svg>Floor</a>
+    <a href="#records"><svg><use href="#s-rec"/></svg>Records</a>
+    <a href="#fleet"><svg><use href="#s-plan"/></svg>Fleet</a>
+    <a href="#setup"><svg><use href="#s-set"/></svg>Map setup</a>
+  </nav>
+  <span id="source"></span>
 </header>
+
 <main>
-  <section id="v-floor">
-    <div class="in">
-      <div class="top"><h1 id="headline">Loading the floor</h1>
-        <div class="clock" id="clockbox"><strong id="clock"></strong>
-          <div class="seg" role="group" aria-label="Simulation speed" id="speed"><button data-s="0">Pause</button><button data-s="1">1 min/s</button><button data-s="10">10 min/s</button></div>
-          <button id="skip">Skip 1 hour</button></div></div>
-      <div class="work">
-        <div class="mapcol">
-          <div class="maphead"><div class="seg" role="group" aria-label="Map layer" id="layer"><button data-l="water">Water found</button><button data-l="bio">Biofilm</button><button data-l="rh">Humidity</button><button data-l="co2">CO₂</button></div><div id="scale"></div></div>
-          <div id="mapwrap"><canvas id="map" role="img" aria-label="Floor map. The zone table below holds the same readings."></canvas><div id="tip" hidden></div></div>
-          <p class="note" id="mapnote"></p>
-          <div id="rovers"></div>
-        </div>
-        <aside aria-label="Alerts"><h2>Alerts</h2><div id="alerts"></div></aside>
-      </div>
-      <h2>Zones</h2>
-      <div class="scroll"><table id="zones"><thead><tr><th class="name">Zone</th><th>Last full clean</th><th>Biofilm before</th><th>After</th><th>Now</th><th>Humid or high CO₂</th><th>Floor reached</th></tr></thead><tbody></tbody></table></div>
-      <p class="note">Biofilm is an index from 0 to 100 read by the downward camera under UV-A light. It ranks how dirty a spot is; it is not a lab count.</p>
-    </div>
+  <section id="v-floor" aria-label="Floor">
+    <canvas id="map" role="application" tabindex="0" aria-label="Floor map. Arrow keys pan, plus and minus zoom, zero shows the whole floor. The panel lists the same alerts, rovers and zones."></canvas>
+    <output id="tip" hidden></output>
+    <fieldset id="time"><legend class="sr">Simulated time</legend>
+      <button id="playpause" aria-label="Pause"><svg><use href="#s-pause"/></svg></button><time id="clock"></time>
+      <button id="fast" aria-pressed="false">10×</button><button id="skip">+1 h</button></fieldset>
+    <fieldset id="layers"><legend class="sr">Map layer</legend>
+      <menu class="seg" id="layer"><button data-l="water">Water</button><button data-l="bio">Biofilm</button><button data-l="rh">Humidity</button><button data-l="co2">CO₂</button></menu>
+      <p id="scale"></p></fieldset>
+    <fieldset id="zoom"><legend class="sr">Zoom</legend><button id="zin" aria-label="Zoom in"><svg><use href="#s-in"/></svg></button><button id="zout" aria-label="Zoom out"><svg><use href="#s-out"/></svg></button><button id="zfit" aria-label="Show the whole floor"><svg><use href="#s-fit"/></svg></button></fieldset>
+    <aside id="panel" aria-label="What the rovers found">
+      <button id="grab" aria-label="Resize panel"></button>
+      <article id="list" class="pane">
+        <header><h1 id="headline">Loading the floor</h1><p id="subline"></p></header>
+        <ul id="alerts" class="rows"></ul>
+        <h2>Rovers</h2><ul id="rovers" class="rows"></ul>
+        <h2>Zones</h2><ul id="zones" class="rows"></ul>
+        <p class="fine">Biofilm is a 0 to 100 camera index of how dirty the floor looks under UV-A light. It is not a lab count.</p>
+      </article>
+      <article id="detail" class="pane" inert></article>
+    </aside>
   </section>
-  <section id="v-records" hidden>
-    <div class="in">
-      <div class="top"><h1 id="rechead"></h1><div class="acts"><button id="copycsv">Copy CSV</button><button id="dlcsv" hidden>Download CSV</button><button id="printrec" hidden>Print</button></div></div>
-      <p id="chain" role="status"></p>
-      <div class="filters"><label>Show <select id="f-kind"><option value="">All records</option><option value="clean">Full cleans</option><option value="patrol">Leak patrols</option><option value="incident">Closed alerts</option><option value="signoff">Sign-offs</option><option value="unsigned">Cleans awaiting sign-off</option></select></label>
-        <label>Zone <select id="f-zone"><option value="">All zones</option></select></label>
-        <label>Sign as <input id="signer" maxlength="80" autocomplete="name" placeholder="Your name"></label></div>
-      <p id="recmsg" class="msg" role="status"></p>
-      <div id="reclist"></div>
-      <p class="note">Each record carries the hash of the one before it, so a changed, removed or reordered entry shows up here. It does not stop someone rebuilding the whole log, so keep a copy off site. These records support an SQF, GlobalG.A.P. or USDA GAP file; your auditor decides whether they meet a given clause.</p>
-      <details><summary>Telemetry file</summary>
-        <p>The console reads one JSON event per line. Load a rover log to view it in place of the simulation, or copy this one to see the format.</p>
-        <div class="acts"><label class="btn">Load telemetry<input type="file" id="file" accept=".jsonl,.ndjson,.txt,.json"></label><button id="copytel">Copy telemetry</button><button id="reset">Start a new simulated night</button></div>
-        <p id="filemsg" class="msg" role="status"></p></details>
-    </div>
+
+  <section id="v-records" class="page" hidden>
+    <header><h1 id="rechead"></h1><p id="chain" role="status"></p></header>
+    <ul id="tosign"></ul>
+    <h2>History</h2>
+    <form id="filters"><select id="f-kind" aria-label="Kind of record"><option value="">All records</option><option value="clean">Full cleans</option><option value="patrol">Leak patrols</option><option value="incident">Closed alerts</option><option value="signoff">Sign-offs</option></select>
+      <select id="f-zone" aria-label="Zone"></select><button type="button" id="copycsv">Copy CSV</button><button type="button" id="dlcsv" hidden>Download</button><button type="button" id="printrec" hidden>Print</button></form>
+    <p id="recmsg" class="msg" role="status"></p>
+    <ol id="reclist" class="rows"></ol>
+    <p class="fine">Each record carries the hash of the one before, so a changed, removed or reordered entry shows up here. It does not stop someone rebuilding the whole log, so keep a copy elsewhere. These records support an SQF, GlobalG.A.P. or USDA GAP file; your auditor decides whether they meet a given clause.</p>
+    <details><summary>Telemetry file</summary>
+      <p>Load a rover log to view it in place of the simulation, or copy this one to see the format: one JSON event per line.</p>
+      <menu><label class="btn">Load telemetry<input type="file" id="file" accept=".jsonl,.ndjson,.txt,.json"></label><button id="copytel">Copy telemetry</button><button id="reset">New simulated night</button></menu>
+      <p id="filemsg" class="msg" role="status"></p></details>
   </section>
-  <section id="v-fleet" hidden>
-    <div class="in">
-      <h1 id="planhead"></h1>
-      <p class="lede" id="planwhy"></p>
-      <div id="elev"></div>
-      <div class="plan">
-        <form id="planform">
-          <h2>Your facility</h2>
-          <table class="edit"><thead><tr><th>Zone</th><th>Sq ft</th><th>Clearance, in</th><th></th></tr></thead><tbody id="planzones"></tbody></table>
-          <div class="acts"><button type="button" id="addzone">Add zone</button><button type="button" id="fromfloor">Use zones from the floor map</button><button type="button" id="resetplan">Reset to example</button></div>
-          <div id="planinputs"></div>
-        </form>
-        <div><h2>7 in against 8.5 in chassis</h2>
-          <table id="compare"><thead><tr><th></th><th>7 in</th><th>8.5 in</th></tr></thead><tbody></tbody></table>
-          <div class="acts"><button id="applyplan">Run the first four zones on the floor map</button></div>
-          <p class="note" id="applymsg"></p></div>
-      </div>
-      <details><summary>What the numbers assume</summary><p id="assume"></p></details>
-    </div>
+
+  <section id="v-fleet" class="page" hidden>
+    <header><h1 id="planhead"></h1><p id="planwhy"></p></header>
+    <figure id="elev"></figure>
+    <form id="planform">
+      <h2>Your farm</h2>
+      <table id="zonetable"><thead><tr><th>Zone</th><th>Sq ft</th><th>Clearance, in</th><th><span class="sr">Remove</span></th></tr></thead><tbody id="planzones"></tbody></table>
+      <menu><button type="button" id="addzone">Add zone</button><button type="button" id="fromfloor">Use the floor map</button><button type="button" id="resetplan">Reset</button></menu>
+      <ul id="planinputs"></ul>
+    </form>
+    <article id="compare-wrap"><h2>Compare bodies</h2>
+      <table id="compare"><thead><tr><th><span class="sr">Measure</span></th><th>7 in</th><th>8.5 in</th></tr></thead><tbody></tbody></table>
+      <menu><button id="applyplan"></button></menu><p class="fine" id="applymsg"></p>
+      <details><summary>What the numbers assume</summary><p id="assume"></p></details></article>
   </section>
-  <section id="v-setup" hidden>
-    <div class="in">
-      <div class="top"><h1>Trace your floor plan</h1><div class="acts"><label class="btn go">Load plan image<input type="file" id="imgfile" accept="image/*"></label><button id="blank">Empty floor</button><button id="example">Example floor</button></div></div>
-      <p class="lede">Load a picture of your plan, set its scale, then draw zones, racks, drains, walls and docks over it. Everything snaps to the 2.5 ft grid the rovers map on.</p>
-      <div class="work">
-        <div class="mapcol">
-          <div class="maphead"><div class="seg wrap" role="group" aria-label="Drawing tool" id="tools"><button data-t="select">Select</button><button data-t="scale">Set scale</button><button data-t="zones">Zone</button><button data-t="racks">Rack</button><button data-t="drains">Drain</button><button data-t="walls">Wall</button><button data-t="docks">Dock</button></div>
-            <div class="clock"><button id="undo">Undo</button><button id="redo">Redo</button></div></div>
-          <p class="note" id="hint"></p>
-          <div id="scalebox" hidden><form id="scaleform" class="acts"><label>That line is <input id="known" type="number" min="0" max="2000" step="any" inputmode="decimal"> ft</label><button class="go">Set scale</button></form></div>
-          <div id="planwrap"><svg id="plan" tabindex="0" role="application" aria-label="Floor plan editor. With a drawing tool chosen, Enter places an item in the middle. Arrow keys move the selected item and Delete removes it."></svg></div>
-          <p id="setupmsg" class="msg" role="status"></p>
-          <label id="imgbox" class="check" hidden><input type="checkbox" id="imgon" checked> Show the plan image</label>
-        </div>
-        <aside aria-label="Floor details">
-          <h2>Floor</h2>
-          <div class="fields"><label class="wide">Name<input id="fname" maxlength="60"></label><label>Width, ft<input id="fw" type="number" min="10" step="2.5"></label><label>Length, ft<input id="fh" type="number" min="10" step="2.5"></label><label class="wide">Selected<select id="pick"></select></label></div>
-          <div id="inspect"></div>
-          <h2>Ready to use?</h2>
-          <ul id="checks"></ul>
-          <div class="fields"><label class="wide">Rover body<select id="body"><option value="7">7 in</option><option value="8.5">8.5 in</option></select></label></div>
-          <div class="acts"><button id="usefloor" class="go">Use this floor</button></div>
-          <p class="note">This starts a new simulated night on your floor and replaces the current simulated records.</p>
-        </aside>
-      </div>
+
+  <section id="v-setup" class="page wide" hidden>
+    <header><h1>Trace your floor</h1><p>Load a picture of your plan, set its scale, then draw over it.</p>
+      <menu><label class="btn go">Load plan image<input type="file" id="imgfile" accept="image/*"></label><button id="blank">Empty floor</button><button id="example">Example</button></menu></header>
+    <article id="draw">
+      <nav id="toolrow" aria-label="Drawing tools"><menu class="seg" id="tools"><button data-t="select">Select</button><button data-t="scale">Scale</button><button data-t="zones">Zone</button><button data-t="racks">Rack</button><button data-t="drains">Drain</button><button data-t="walls">Wall</button><button data-t="docks">Dock</button></menu>
+        <button id="undo">Undo</button><button id="redo">Redo</button></nav>
+      <p class="fine" id="hint"></p>
+      <form id="scaleform" hidden><label>That line is <input id="known" type="number" min="0" max="2000" step="any" inputmode="decimal"> ft</label><button class="go">Set scale</button></form>
+      <figure id="planwrap"><svg id="plan" tabindex="0" role="application" aria-label="Floor plan editor. With a drawing tool chosen, Enter places an item in the middle. Arrow keys move the selected item and Delete removes it."></svg></figure>
+      <p id="setupmsg" class="msg" role="status"></p>
+      <label id="imgbox" class="check" hidden><input type="checkbox" id="imgon" role="switch" checked>Show the plan image</label>
       <details><summary>Save or move a layout</summary><p>Your drawing is remembered in this browser only. Copy the layout to keep it or open it elsewhere. The plan image is not part of it.</p>
-        <div class="acts"><button id="laycopy">Copy layout</button><label class="btn">Load layout file<input type="file" id="layfile" accept=".json,.txt"></label></div>
-        <label class="paste">Or paste one<textarea id="laytext" rows="3"></textarea></label><div class="acts"><button id="laypaste">Load pasted layout</button></div></details>
-    </div>
+        <menu><button id="laycopy">Copy layout</button><label class="btn">Load layout file<input type="file" id="layfile" accept=".json,.txt"></label></menu>
+        <label>Or paste one<textarea id="laytext" rows="3"></textarea></label><menu><button id="laypaste">Load pasted layout</button></menu></details>
+    </article>
+    <aside aria-label="Floor details">
+      <fieldset class="fields"><legend>Floor</legend><label class="full">Name<input id="fname" maxlength="60"></label><label>Width, ft<input id="fw" type="number" min="10" step="2.5"></label><label>Length, ft<input id="fh" type="number" min="10" step="2.5"></label><label class="full">Selected<select id="pick"></select></label></fieldset>
+      <article id="inspect"></article>
+      <h2>Ready to use?</h2><ul id="checks"></ul>
+      <fieldset class="fields"><label class="full">Rover body<select id="body"><option value="7">7 in</option><option value="8.5">8.5 in</option></select></label></fieldset>
+      <button id="usefloor" class="go">Use this floor</button>
+      <p class="fine">Starts a new simulated night on your floor and replaces the current simulated records.</p>
+    </aside>
   </section>
 </main>
-<noscript>This console needs JavaScript.</noscript>
+
+<dialog id="fixdlg" aria-labelledby="fixh"><form id="fixform" method="dialog">
+  <h2 id="fixh">Mark fixed</h2><p>A rover will go back and check. The alert closes once the spot is confirmed.</p>
+  <label>Your name<input id="fixby" required maxlength="80" autocomplete="name"></label>
+  <label>What was done<input id="fixnote" maxlength="300"></label>
+  <menu><button type="button" id="fixcancel">Cancel</button><button class="go" id="fixgo">Mark fixed</button></menu>
+</form></dialog>
+<dialog id="signdlg" aria-labelledby="signh"><form id="signform" method="dialog">
+  <h2 id="signh">Sign this clean</h2><p>Your name goes on the record and is remembered on this device.</p>
+  <label>Your name<input id="signer" required maxlength="80" autocomplete="name"></label>
+  <menu><button type="button" id="signcancel">Cancel</button><button class="go">Sign</button></menu>
+</form></dialog>
+<noscript>This app needs JavaScript.</noscript>
 <script type="module" src="src/app.js"></script>
 </body>
 </html>
