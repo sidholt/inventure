@@ -1,0 +1,11 @@
+{
+  "name": "underbench",
+  "version": "0.1.0",
+  "description": "Operator console and fleet planner for the under-bench bio-scrubber",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "serve": "python3 -m http.server 8081"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Underbench floor console</title>
+<meta name="claude:search" content="Operator console for a low-profile floor-scrubbing rover fleet in indoor farms. Watch rovers on a live floor map, handle water-leak and stagnant-air alerts, sign tamper-evident cleaning records, and size a fleet against rack clearances. Green header, painted-concrete floor plan with yellow safety lines. Runs on a simulated night or a loaded telemetry file. Also: robot fleet dashboard, sanitation log, greenhouse leak monitor.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="in">
+    <b class="logo">Underbench</b>
+    <nav aria-label="Views"><a href="#floor">Floor</a><a href="#records">Records</a><a href="#fleet">Fleet plan</a></nav>
+    <p id="source"></p>
+  </div>
+</header>
+<main>
+  <section id="v-floor">
+    <div class="in">
+      <div class="top"><h1 id="headline">Loading the floor</h1>
+        <div class="clock" id="clockbox"><strong id="clock"></strong>
+          <div class="seg" role="group" aria-label="Simulation speed" id="speed"><button data-s="0">Pause</button><button data-s="1">1 min/s</button><button data-s="10">10 min/s</button></div>
+          <button id="skip">Skip 1 hour</button></div></div>
+      <div class="work">
+        <div class="mapcol">
+          <div class="maphead"><div class="seg" role="group" aria-label="Map layer" id="layer"><button data-l="water">Water found</button><button data-l="bio">Biofilm</button><button data-l="rh">Humidity</button><button data-l="co2">CO₂</button></div><div id="scale"></div></div>
+          <div id="mapwrap"><canvas id="map" role="img" aria-label="Floor map. The zone table below holds the same readings."></canvas><div id="tip" hidden></div></div>
+          <p class="note" id="mapnote"></p>
+          <div id="rovers"></div>
+        </div>
+        <aside aria-label="Alerts"><h2>Alerts</h2><div id="alerts"></div></aside>
+      </div>
+      <h2>Zones</h2>
+      <div class="scroll"><table id="zones"><thead><tr><th class="name">Zone</th><th>Last full clean</th><th>Biofilm before</th><th>After</th><th>Now</th><th>Humid or high CO₂</th><th>Floor reached</th></tr></thead><tbody></tbody></table></div>
+      <p class="note">Biofilm is an index from 0 to 100 read by the downward camera under UV-A light. It ranks how dirty a spot is; it is not a lab count.</p>
+    </div>
+  </section>
+  <section id="v-records" hidden>
+    <div class="in">
+      <div class="top"><h1 id="rechead"></h1><div class="acts"><button id="copycsv">Copy CSV</button><button id="dlcsv" hidden>Download CSV</button><button id="printrec" hidden>Print</button></div></div>
+      <p id="chain" role="status"></p>
+      <div class="filters"><label>Show <select id="f-kind"><option value="">All records</option><option value="clean">Full cleans</option><option value="patrol">Leak patrols</option><option value="incident">Closed alerts</option><option value="signoff">Sign-offs</option><option value="unsigned">Cleans awaiting sign-off</option></select></label>
+        <label>Zone <select id="f-zone"><option value="">All zones</option><option>A</option><option>B</option><option>C</option><option>D</option></select></label>
+        <label>Sign as <input id="signer" maxlength="80" autocomplete="name" placeholder="Your name"></label></div>
+      <p id="recmsg" class="msg" role="status"></p>
+      <div id="reclist"></div>
+      <p class="note">Each record carries the hash of the one before it, so a changed, removed or reordered entry shows up here. It does not stop someone rebuilding the whole log, so keep a copy off site. These records support an SQF, GlobalG.A.P. or USDA GAP file; your auditor decides whether they meet a given clause.</p>
+      <details><summary>Telemetry file</summary>
+        <p>The console reads one JSON event per line. Load a rover log to view it in place of the simulation, or copy this one to see the format.</p>
+        <div class="acts"><label class="btn">Load telemetry<input type="file" id="file" accept=".jsonl,.ndjson,.txt,.json"></label><button id="copytel">Copy telemetry</button><button id="reset">Start a new simulated night</button></div>
+        <p id="filemsg" class="msg" role="status"></p></details>
+    </div>
+  </section>
+  <section id="v-fleet" hidden>
+    <div class="in">
+      <h1 id="planhead"></h1>
+      <p class="lede" id="planwhy"></p>
+      <div id="elev"></div>
+      <div class="plan">
+        <form id="planform">
+          <h2>Your facility</h2>
+          <table class="edit"><thead><tr><th>Zone</th><th>Sq ft</th><th>Clearance, in</th><th></th></tr></thead><tbody id="planzones"></tbody></table>
+          <div class="acts"><button type="button" id="addzone">Add zone</button><button type="button" id="resetplan">Reset to example</button></div>
+          <div id="planinputs"></div>
+        </form>
+        <div><h2>7 in against 8.5 in chassis</h2>
+          <table id="compare"><thead><tr><th></th><th>7 in</th><th>8.5 in</th></tr></thead><tbody></tbody></table>
+          <div class="acts"><button id="applyplan">Run the first four zones on the floor map</button></div>
+          <p class="note" id="applymsg" role="status">This restarts the simulated night with the better chassis and these clearances. The map keeps its own zone sizes.</p></div>
+      </div>
+      <details><summary>What the numbers assume</summary><p id="assume"></p></details>
+    </div>
+  </section>
+</main>
+<noscript>This console needs JavaScript.</noscript>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>
