@@ -1,16 +1,16 @@
 // Everything the console knows, derived only from the event log. Real rovers and the
 // simulator speak the same events, so swapping one for the other changes nothing here.
-import { W, H, CELL_SQFT, GAL_PER_MM, CHASSIS, buildFloor } from './facility.js';
+import { CELL_SQFT, GAL_PER_MM, CHASSIS, buildFloor, checkLayout } from './facility.js';
+import { cleanLayout } from './layout.js';
 import { append } from './records.js';
 import { sha256 } from './sha256.js';
 
 export const LIMITS = { wetMm: 1, minCells: 2, mergeCells: 4, rhPct: 85, co2Ppm: 1500, airCells: 10, settleMin: 20 };
-const n = W * H, r1 = (v) => Math.round(v * 10) / 10, r2 = (v) => Math.round(v * 100) / 100;
-const near = (a, b) => Math.max(Math.abs((a % W) - (b % W)), Math.abs(((a / W) | 0) - ((b / W) | 0)));
+const r1 = (v) => Math.round(v * 10) / 10, r2 = (v) => Math.round(v * 100) / 100;
 
 export function createStore(header) {
   const floor = buildFloor(header);
-  const f = () => new Float32Array(n).fill(NaN);
+  const f = () => new Float32Array(floor.n).fill(NaN);
   return {
     header, floor, events: [header], t: header.t, rovers: {}, passes: {}, alerts: [], records: [], suspects: {}, lastSterile: {}, lastZone: {},
     cells: { wet: f(), bio: f(), bioBefore: f(), temp: f(), rh: f(), co2: f(), seen: f(), cleaned: f() },
@@ -29,7 +29,7 @@ function closeAlert(s, a, t, status, text) {
 function onWater(s, e, i, zone, prevCleaned) {
   const wet = e.wet >= LIMITS.wetMm, gal = e.wet * GAL_PER_MM;
   let a = s.alerts.find((q) => q.kind === 'water' && isLive(q) && q.zone === zone
-    && (i in q.members || (wet && Object.keys(q.members).some((m) => near(+m, i) <= LIMITS.mergeCells))));
+    && (i in q.members || (wet && Object.keys(q.members).some((m) => s.floor.dist(+m, i) <= LIMITS.mergeCells))));
   if (!a) {
     if (!wet) return;
     // One wet cell may be a splash: raise an alert once a second one is wet close by, or once
@@ -39,7 +39,7 @@ function onWater(s, e, i, zone, prevCleaned) {
     const list = old.filter((q) => q.i !== i);
     list.push({ i, t: e.t, wet: e.wet, gal: e.cleaned ? gal : 0, temp: e.tempF });
     s.suspects[zone] = list;
-    const group = list.filter((q) => near(q.i, i) <= LIMITS.mergeCells);
+    const group = list.filter((q) => s.floor.dist(q.i, i) <= LIMITS.mergeCells);
     if (group.length < LIMITS.minCells && !again) return;
     s.suspects[zone] = list.filter((q) => !group.includes(q));
     a = { id: `W${s.alerts.filter((q) => q.kind === 'water').length + 1}`, kind: 'water', zone, status: 'open', openedAt: e.t, rover: e.rover,
@@ -104,7 +104,7 @@ const handlers = {
     s.passes[e.pass] = { ...e, start: e.t, sterilized: ok, seen: new Set(), before: {}, after: {}, water: 0 };
   },
   cell(s, e) {
-    const i = e.y * W + e.x, c = s.cells, zone = s.floor.zone[i], prev = c.cleaned[i];
+    const i = s.floor.idx(e.x, e.y), c = s.cells, zone = s.floor.zone[i], prev = c.cleaned[i];
     c.wet[i] = e.wet; c.temp[i] = e.tempF; c.rh[i] = e.rh; c.co2[i] = e.co2; c.seen[i] = e.t; c.bio[i] = e.cleaned ? e.bioAfter : e.bio;
     if (e.cleaned) { c.bioBefore[i] = e.bio; c.cleaned[i] = e.t; }
     if (!zone) return;
@@ -167,14 +167,15 @@ export function zoneSummary(s, id) {
 // --- telemetry files: one JSON event per line, the first being the facility header ---
 const num = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi;
 const str = (v, max = 200) => typeof v === 'string' && v.length > 0 && v.length <= max;
+const goodLayout = (e) => { try { e.layout = cleanLayout(e.layout); return !checkLayout(e.layout, e.chassis).errors.length; } catch { return false; } };
 const CHECK = {
-  facility: (e) => str(e.name) && /^\d{4}-\d\d-\d\d$/.test(e.base) && typeof e.chassis === 'string' && Object.hasOwn(CHASSIS, e.chassis) && Array.isArray(e.zones) && e.zones.length === 4
-    && e.zones.every((z, k) => z && z.id === 'ABCD'[k] && str(z.name, 60) && num(z.clearanceIn, 0, 200)),
-  rover: (e) => str(e.rover, 20) && num(e.x, 0, W - 1) && num(e.y, 0, H - 1) && str(e.state, 20) && num(e.battery, 0, 100) && num(e.clean, 0, 1) && num(e.dirty, 0, 1),
+  facility: (e) => str(e.name) && /^\d{4}-\d\d-\d\d$/.test(e.base) && typeof e.chassis === 'string' && Object.hasOwn(CHASSIS, e.chassis) && (e.layout !== undefined ? goodLayout(e) : Array.isArray(e.zones) && e.zones.length === 4
+    && e.zones.every((z, k) => z && z.id === 'ABCD'[k] && str(z.name, 60) && num(z.clearanceIn, 0, 200))),
+  rover: (e, f) => str(e.rover, 20) && num(e.x, 0, f.W - 1) && num(e.y, 0, f.H - 1) && str(e.state, 20) && num(e.battery, 0, 100) && num(e.clean, 0, 1) && num(e.dirty, 0, 1),
   dock: (e) => str(e.rover, 20),
-  pass_start: (e) => str(e.rover, 20) && str(e.pass, 40) && 'ABCD'.includes(e.zone) && e.zone.length === 1 && ['clean', 'patrol', 'recheck'].includes(e.kind),
+  pass_start: (e, f) => str(e.rover, 20) && str(e.pass, 40) && typeof e.zone === 'string' && Object.hasOwn(f.byId, e.zone) && ['clean', 'patrol', 'recheck'].includes(e.kind),
   pass_end: (e) => str(e.pass, 40) && num(e.hoclPpm, 0, 10000) && num(e.uvcDose, 0, 100000),
-  cell: (e) => str(e.rover, 20) && str(e.pass, 40) && Number.isInteger(e.x) && num(e.x, 0, W - 1) && Number.isInteger(e.y) && num(e.y, 0, H - 1)
+  cell: (e, f) => str(e.rover, 20) && str(e.pass, 40) && Number.isInteger(e.x) && num(e.x, 0, f.W - 1) && Number.isInteger(e.y) && num(e.y, 0, f.H - 1)
     && num(e.wet, 0, 500) && num(e.bio, 0, 100) && num(e.tempF, -40, 200) && num(e.rh, 0, 100) && num(e.co2, 0, 100000)
     && typeof e.cleaned === 'boolean' && (!e.cleaned || num(e.bioAfter, 0, 100)),
   ack: (e) => str(e.alert, 20) && str(e.by, 80),
@@ -191,8 +192,9 @@ export function fromJsonl(text) {
     let e;
     try { e = JSON.parse(line); } catch { throw new Error(`Line ${k + 1} is not valid JSON.`); }
     if (!e || typeof e !== 'object' || !Object.hasOwn(CHECK, String(e.type))) throw new Error(`Line ${k + 1} has an unknown event type.`);
-    if (!num(e.t, 0, 1e7) || !CHECK[e.type](e)) throw new Error(`Line ${k + 1} (${e.type}) has a missing or out-of-range value.`);
-    if (!s) { if (e.type !== 'facility') throw new Error('The first line must be the facility header.'); s = createStore(e); prev = e.t; return; }
+    if (!s && e.type !== 'facility') throw new Error('The first line must be the facility header.');
+    if (!num(e.t, 0, 1e7) || !CHECK[e.type](e, s?.floor)) throw new Error(`Line ${k + 1} (${e.type}) has a missing or out-of-range value.`);
+    if (!s) { s = createStore(e); prev = e.t; return; }
     if (e.type === 'facility') throw new Error(`Line ${k + 1} repeats the facility header.`);
     if (e.t < prev) throw new Error(`Line ${k + 1} goes back in time.`);
     prev = e.t; apply(s, e);

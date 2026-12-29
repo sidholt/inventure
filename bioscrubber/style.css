@@ -21,7 +21,7 @@ h2{font:700 24px/1.1 "Barlow Condensed",Barlow,sans-serif;margin:0 0 10px}
 .clock strong{font-size:18px;font-variant-numeric:tabular-nums;margin-right:4px}
 button,.btn{font:inherit;font-weight:600;font-size:15px;line-height:1.2;min-height:44px;padding:8px 14px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center}
 button:hover,.btn:hover{border-color:var(--ink)}
-button.go,.seg button[aria-pressed=true]{background:var(--act);color:var(--onact);border-color:var(--act)}
+button.go,.btn.go,.seg button[aria-pressed=true]{background:var(--act);color:var(--onact);border-color:var(--act)}
 :focus-visible,.btn:focus-within{outline:3px solid var(--midc);outline-offset:2px}
 .btn input{position:absolute;opacity:0;width:1px}
 .seg{display:flex}.seg button{border-radius:0;margin-left:-1px}.seg button:first-child{border-radius:4px 0 0 4px;margin:0}.seg button:last-child{border-radius:0 4px 4px 0}
@@ -29,7 +29,7 @@ input,select{font:inherit;font-size:16px;min-height:44px;padding:6px 10px;border
 .work{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:24px;margin-bottom:32px}
 .maphead{justify-content:space-between;margin-bottom:10px}
 #scale{font-size:14px;color:var(--mute);display:flex;align-items:center;gap:8px}#scale i{width:90px;height:10px;display:block}
-#mapwrap{position:relative}#map{display:block;width:100%;touch-action:pan-y}
+#mapwrap{position:relative}#map{display:block;touch-action:pan-y}
 #tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:14px;line-height:1.35;padding:8px 10px;border-radius:4px;width:200px;white-space:pre-line}
 .note{color:var(--mute);font-size:14px;max-width:80ch;margin:10px 0}
 #rovers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;border-top:2px solid var(--ink);padding-top:12px}
@@ -71,3 +71,22 @@ details{margin-top:20px}summary{cursor:pointer;font-weight:600;padding-block:10p
 input[type=number]{appearance:textfield;-moz-appearance:textfield}input::-webkit-inner-spin-button{appearance:none;margin:0}
 @media(max-width:1000px){.work{display:flex;flex-direction:column}.mapcol{display:contents}#rovers{order:2;width:100%}aside{order:1}}
 @media(max-width:600px){.edit input{padding:6px}}
+.seg.wrap{flex-wrap:wrap}.seg.wrap button{margin-bottom:-1px}
+button:disabled{opacity:.5;cursor:default}
+#planwrap{background:var(--floor)}#plan{display:block;margin:auto;touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair}
+#plan[data-tool=select]{touch-action:pan-y;cursor:default}#plan[data-tool=select] [data-k],#plan .grip{touch-action:none;cursor:move}#plan .grip{cursor:nwse-resize}
+#plan :is(rect,line){vector-effect:non-scaling-stroke}
+.zone{fill:#ffd21f;fill-opacity:.14;stroke:var(--safety);stroke-width:3}.rackr{fill:#4d7a66;fill-opacity:.6;stroke:var(--bg);stroke-width:1}.drainr{fill:var(--midc);fill-opacity:.75}.wallr{fill:var(--wall)}
+#plan .on,#plan .on rect{stroke:var(--crit);stroke-width:3}
+.dockr rect{fill:#ffd21f;stroke:#13211b;stroke-width:2}.dockr text{font-weight:700;fill:#13211b}
+.ztext{font-weight:700;fill:var(--ink);stroke:var(--bg);paint-order:stroke;pointer-events:none}
+.grip{fill:var(--bg);stroke:var(--crit);stroke-width:2}.ghost{fill:var(--midc);fill-opacity:.3;stroke:var(--midc);stroke-width:2;stroke-dasharray:6 4}.ruler{stroke:var(--crit);stroke-width:4}
+#scalebox{margin-bottom:12px}#scalebox input{width:110px}#scalebox .acts{margin:0}
+.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}.fields label,.paste{display:grid;gap:3px;font-size:14px;align-content:end}.fields .wide{grid-column:1/-1}.fields input,.fields select{width:100%}
+fieldset{border:0;border-top:1px solid var(--line);padding:12px 0 0;margin:14px 0 22px}legend{font-weight:600;padding:0 8px 0 0}
+#checks{padding-left:18px;margin:0 0 14px;font-size:15px}
+.check{display:flex;gap:8px;align-items:center;min-height:44px}.check input{min-height:0;width:20px;height:20px}
+textarea{width:100%;font:14px/1.4 ui-monospace,monospace;padding:8px;border:1px solid var(--mute);border-radius:4px;background:var(--bg);color:var(--ink)}
+#v-setup aside{max-height:none}
+@media(max-width:1000px){#v-setup .work{align-items:stretch}}
+@media(max-width:600px){nav a{padding-inline:9px}nav{margin-inline:-9px}}

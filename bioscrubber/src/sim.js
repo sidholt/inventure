@@ -1,6 +1,6 @@
 // Stand-in for the hardware: hidden floor physics plus three rovers. The only thing it
 // hands the console is telemetry events; the console never sees the true leak list.
-import { W, H, CELL_SQFT, GAL_PER_MM, DOCKS, buildFloor, lanes, route, neighbors, idx } from './facility.js';
+import { CELL_SQFT, GAL_PER_MM, buildFloor, lanes, route, neighbors } from './facility.js';
 import { LIMITS } from './store.js';
 
 export const RATES = {
@@ -9,7 +9,18 @@ export const RATES = {
   galPer1000Sqft: 1, serviceMin: 6, // dump, refill, wheel bath and UV-C
   batteryMin: 180, chargeMin: 72,
 };
-const STEP = 0.1, HOME = [['A'], ['B'], ['C', 'D']];
+const STEP = 0.1;
+
+// Share the zones out in order, so each rover gets a run of neighbors of about equal area.
+export function assign(floor) {
+  const left = floor.zones.filter((z) => z.reachable.length), n = floor.docks.length;
+  return floor.docks.map((_, k) => {
+    const goal = left.reduce((q, z) => q + z.cells.length, 0) / (n - k), mine = [];
+    let sum = 0;
+    while (left.length && (k === n - 1 || !mine.length || Math.abs(sum + left[0].cells.length - goal) < Math.abs(sum - goal))) { const z = left.shift(); sum += z.cells.length; mine.push(z.id); }
+    return mine;
+  });
+}
 
 function rng(seed) { // mulberry32
   let a = seed >>> 0;
@@ -18,10 +29,14 @@ function rng(seed) { // mulberry32
 const r1 = (v) => Math.round(v * 10) / 10, r2 = (v) => Math.round(v * 100) / 100;
 
 export function createSim(header, emit, seed = 7) {
-  const floor = buildFloor(header), rand = rng(seed), n = W * H, tank = floor.chassis.tankGal;
+  const floor = buildFloor(header), rand = rng(seed), { W, H, n, dist: cheb } = floor, own = Boolean(header.layout), live = floor.zones.filter((z) => z.reachable.length), tank = floor.chassis.tankGal;
   const wet = new Float32Array(n), bio = new Float32Array(n), rh = new Float32Array(n), co2 = new Float32Array(n);
-  const spots = Array.from({ length: 16 }, () => [rand() * W, rand() * H, 3 + rand() * 5, 15 + rand() * 35]);
-  const pockets = [[8, 33, 5, 23, 850], [70, 29, 4, 10, 420]];
+  const spots = Array.from({ length: Math.max(16, Math.round(n / 200)) }, () => [rand() * W, rand() * H, 3 + rand() * 5, 15 + rand() * 35]);
+  // Trouble spots on an imported floor: under racks where there are any, spread over the zones.
+  const place = rng(seed + 1), some = (z) => { const under = z.cells.filter((i) => floor.rack[i] && !floor.drain[i] && neighbors(floor, i).some((j) => floor.linked[j])), l = under.length ? under : z.reachable; return l[Math.floor(place() * l.length)]; };
+  const spot = (k) => live[k % live.length];
+  const pocket = own ? some(live[live.length - 1]) : 0;
+  const pockets = own ? [[pocket % W, (pocket / W) | 0, 5, 23, 850]] : [[8, 33, 5, 23, 850], [70, 29, 4, 10, 420]];
   for (let i = 0; i < n; i++) {
     const x = i % W, y = (i / W) | 0;
     bio[i] = Math.min(95, 8 + rand() * 10 + floor.rack[i] * 8 + spots.reduce((q, [a, b, s, h]) => q + h * Math.exp(-((x - a) ** 2 + (y - b) ** 2) / (2 * s * s)), 0));
@@ -29,12 +44,12 @@ export function createSim(header, emit, seed = 7) {
     for (const [a, b, s, dr, dc] of pockets) { const g = Math.exp(-((x - a) ** 2 + (y - b) ** 2) / (2 * s * s)); rh[i] += dr * g; co2[i] += dc * g; }
     if (floor.drain[i]) wet[i] = 1.6;
   }
-  const at = (z, c, r) => idx(floor.byId[z].x0 + c, floor.byId[z].y0 + r);
-  const leaks = [
+  const at = (z, c, r) => floor.idx(floor.byId[z].x0 + c, floor.byId[z].y0 + r);
+  const leaks = own ? [[1170, 0.8], [1420, 2.4], [1260, 1.6], [1500, 0.9]].map(([from, gph], k) => ({ i: some(spot(k)), from, gph })) : [
     { i: at('A', 25, 4), from: 1170, gph: 0.8 }, { i: at('B', 11, 7), from: 1420, gph: 2.4 },
     { i: at('C', 28, 13), from: 1260, gph: 1.6 }, { i: at('D', 21, 5), from: 1500, gph: 0.9 },
   ];
-  const rovers = DOCKS.map(([x, y], k) => ({ id: `R${k + 1}`, home: HOME[k], dock: idx(x, y), at: idx(x, y), state: 'docked', battery: 100, clean: tank, dirty: 0, budget: 0, wait: 0, path: [], job: null, k: 0 }));
+  const homes = assign(floor), rovers = floor.docks.map((dock, k) => ({ id: `R${k + 1}`, home: homes[k], dock, at: dock, state: 'docked', battery: 100, clean: tank, dirty: 0, budget: 0, wait: 0, path: [], job: null, k: 0 }));
   const sim = { tick: Math.round(header.t / STEP), leaks, rovers };
   let queue = [], passNo = 0, t = header.t;
   const send = (type, o) => emit({ type, t: r1(t), ...o });
@@ -44,20 +59,19 @@ export function createSim(header, emit, seed = 7) {
     if (kind === 'recheck' && queue.some((j) => j.kind === kind && j.zone === zone && Math.abs(j.due - due) < 20 && cheb(j.focus, focus) <= 4)) return;
     queue.push({ kind, zone, due, focus });
   };
-  const cheb = (a, b) => Math.max(Math.abs((a % W) - (b % W)), Math.abs(((a / W) | 0) - ((b / W) | 0)));
 
   function physics() { // once a minute
     const m = Math.round(t), day = m % 1440;
-    if (day === 1200) floor.zones.forEach((z) => enqueue('clean', z.id));
-    if (day >= 1320 || day < 360) if (day % 120 === 0) floor.zones.forEach((z) => enqueue('patrol', z.id));
+    if (day === 1200) live.forEach((z) => enqueue('clean', z.id));
+    if (day >= 1320 || day < 360) if (day % 120 === 0) live.forEach((z) => enqueue('patrol', z.id));
     if (day === 1080 && m > header.t + 60) { // later nights get their own leaks
-      for (let k = 0, c = 1 + Math.floor(rand() * 2); k < c; k++) leaks.push({ i: at('ABCD'[Math.floor(rand() * 4)], 4 + Math.floor(rand() * 30), 1 + 3 * Math.floor(rand() * 3)), from: m + Math.floor(rand() * 600), gph: 0.5 + rand() * 2 });
+      for (let k = 0, c = 1 + Math.floor(rand() * 2); k < c; k++) leaks.push({ i: own ? some(spot(Math.floor(rand() * live.length))) : at('ABCD'[Math.floor(rand() * 4)], 4 + Math.floor(rand() * 30), 1 + 3 * Math.floor(rand() * 3)), from: m + Math.floor(rand() * 600), gph: 0.5 + rand() * 2 });
     }
     for (const l of leaks) if (!l.fixed && m >= l.from) wet[l.i] += l.gph / 60 / GAL_PER_MM;
     if (rand() < 0.4) { const i = Math.floor(rand() * n); if (floor.rack[i]) wet[i] += 0.1 + rand() * 0.3; }
     for (let i = 0; i < n; i++) {
       if (wet[i] > 2.5 && !floor.drain[i]) {
-        const to = neighbors(i).filter((j) => !floor.wall[j] && wet[j] < wet[i]);
+        const to = neighbors(floor, i).filter((j) => !floor.wall[j] && wet[j] < wet[i]);
         const give = ((wet[i] - 2.5) * 0.8) / Math.max(1, to.length);
         for (const j of to) { wet[j] += give; wet[i] -= give; }
       }

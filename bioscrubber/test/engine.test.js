@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { sha256 } from '../src/sha256.js';
 import { append, firstBroken, toCsv } from '../src/records.js';
-import { buildFloor, lanes, route, fits, CHASSIS, idx, DOCKS, DEFAULT_ZONES } from '../src/facility.js';
+import { buildFloor, lanes, route, fits, CHASSIS, checkLayout, DEFAULT_ZONES } from '../src/facility.js';
+import { blankLayout, cleanLayout, demoLayout } from '../src/layout.js';
 import { createStore, apply, fromJsonl, toJsonl } from '../src/store.js';
 import { startSession, runTo } from '../src/session.js';
 import { planFor, recommend, DEFAULT_PLAN } from '../src/planner.js';
@@ -33,7 +34,7 @@ test('a rack that is too low blocks the under-rack floor but not its aisles', ()
   const f = buildFloor({ chassis: '7' });
   assert.equal(f.byId.B.reachable.length, f.byId.B.cells.length);
   assert.ok(f.byId.C.reachable.length < f.byId.C.cells.length);
-  for (const z of 'ABCD') { const l = lanes(f, z); assert.equal(new Set(l).size, f.byId[z].reachable.length); assert.ok(route(f, idx(...DOCKS[0]), l[0])); }
+  for (const z of 'ABCD') { const l = lanes(f, z); assert.equal(new Set(l).size, f.byId[z].reachable.length); assert.ok(route(f, f.docks[0], l[0])); }
 });
 
 test('one simulated night: every zone cleaned, chain intact, quarantine kept', () => {
@@ -113,4 +114,65 @@ test('planner: tank cycle in the spec range, chassis trade-off, sensible fleet',
   assert.equal(recommend({ ...DEFAULT_PLAN, zones: [{ id: 'A', name: 'Tall', sqft: 50000, clearanceIn: 18 }] }).chassis.id, '8.5', 'same reach: fewer dock trips wins');
   assert.ok(Math.abs(planFor({ ...DEFAULT_PLAN, price: lo.breakeven }, '7').net) < 1e-6);
   assert.equal(planFor({ ...DEFAULT_PLAN, zones: [] }, '7').units, 0);
+});
+
+// --- imported floors ---
+const farm = () => { // an L of two rooms off a hall, taller than wide, nothing like the demo
+  const l = blankLayout(100, 160, 'North house');
+  l.zones.push({ id: 'A', name: 'Basil', clearanceIn: 12, x: 0, y: 0, w: 100, h: 60 }, { id: 'K', name: 'Lettuce', clearanceIn: 8, x: 0, y: 75, w: 60, h: 85 });
+  for (let y = 5; y < 55; y += 10) l.racks.push({ x: 5, y, w: 90, h: 5 });
+  for (let y = 80; y < 150; y += 10) l.racks.push({ x: 5, y, w: 50, h: 5 });
+  l.walls.push({ x: 0, y: 60, w: 45, h: 2.5 }, { x: 55, y: 60, w: 45, h: 2.5 });
+  l.docks.push({ x: 70, y: 65 }, { x: 80, y: 65 });
+  return l;
+};
+
+test('demo floor drawn as a layout matches the built-in one', () => {
+  const a = buildFloor({}), b = buildFloor({ layout: cleanLayout(JSON.parse(JSON.stringify(demoLayout()))) });
+  for (const k of ['zone', 'rack', 'drain', 'wall', 'open', 'docks']) assert.deepEqual(a[k], b[k], k);
+  assert.deepEqual(checkLayout(demoLayout()).errors, []);
+});
+
+test('an imported floor runs a night: zones cleaned, leaks found, file and save round-trip', () => {
+  const l = farm(); assert.deepEqual(checkLayout(l).errors, []);
+  const ses = runTo(startSession({ base, layout: l }), at(30)), s = ses.store;
+  assert.equal(s.floor.W, 40); assert.equal(s.floor.H, 64); assert.equal(Object.keys(s.rovers).length, 2);
+  for (const z of ['A', 'K']) { const r = s.records.find((q) => q.body.kind === 'clean' && q.body.zone === z)?.body; assert.ok(r, z); assert.equal(r.cleanedSqft, r.reachSqft); }
+  for (const k of ses.sim.leaks) assert.ok(s.alerts.some((a) => a.kind === 'water' && Object.keys(a.members).some((m) => s.floor.dist(+m, k.i) <= 4)), `leak ${k.i}`);
+  assert.ok(Object.values(s.passes).every((p) => p.sterilized));
+  const last = s.records.at(-1).hash, sv = JSON.parse(JSON.stringify(ses.save()));
+  assert.equal(fromJsonl(toJsonl(s)).records.at(-1).hash, last);
+  assert.equal(runTo(startSession(sv), sv.tick, sv.ops).store.records.at(-1).hash, last);
+});
+
+test('layout checks catch what would strand a rover', () => {
+  const bad = (f, re) => { const l = farm(); f(l); const c = checkLayout(l); assert.match([...c.errors, ...c.warnings].join('|'), re); return c; };
+  bad((l) => { l.zones = []; }, /at least one zone/);
+  bad((l) => { l.docks = []; }, /at least one dock/);
+  bad((l) => { l.zones[1].y = 50; }, /A and K overlap/);
+  bad((l) => { l.zones[1].id = 'A'; }, /both called A/);
+  bad((l) => { l.racks[0].w = 500; }, /outside the floor/);
+  bad((l) => { l.docks[0] = { x: 0, y: 60 }; }, /Dock 1 is inside a wall/);
+  bad((l) => { l.docks[1] = { x: 0, y: 0 }; l.walls.push({ x: 45, y: 60, w: 10, h: 2.5 }); }, /Dock 2 has no way through/);
+  bad((l) => { l.widthFt = 5000; }, /too big/);
+  const c = bad((l) => { l.walls.push({ x: 45, y: 60, w: 10, h: 2.5 }); }, /Zone A cannot be reached/);
+  assert.deepEqual(c.errors, []);
+});
+
+test('a walled-off zone is skipped, not logged as cleaned', () => {
+  const l = farm(); l.walls.push({ x: 45, y: 60, w: 10, h: 2.5 });
+  const s = runTo(startSession({ base, layout: l }), at(28)).store;
+  assert.ok(s.records.length && s.records.every((r) => r.body.zone === 'K'));
+});
+
+test('layout files are rebuilt from known fields and refused when malformed', () => {
+  const l = cleanLayout({ ...farm(), evil: 1, racks: [{ x: 1, y: 1.3, w: 4, h: 0.1, onclick: 'x' }] });
+  assert.equal(l.evil, undefined); assert.deepEqual(l.racks[0], { x: 0, y: 2.5, w: 5, h: 2.5 });
+  for (const q of [null, [], {}, { ...farm(), racks: [{ x: 'a' }] }, { ...farm(), zones: [{ id: '__proto__', name: 'x', clearanceIn: 9, x: 0, y: 0, w: 5, h: 5 }] }, { ...farm(), widthFt: Infinity }]) assert.throws(() => cleanLayout(q));
+});
+
+test('the largest allowed floor still simulates quickly', () => {
+  const l = blankLayout(500, 500, 'Big');
+  l.zones.push({ id: 'A', name: 'All', clearanceIn: 12, x: 0, y: 0, w: 500, h: 480 }); l.docks.push({ x: 0, y: 490 }, { x: 250, y: 490 });
+  const t = Date.now(); runTo(startSession({ base, layout: l }), at(26)); assert.ok(Date.now() - t < 8000, `${Date.now() - t} ms`);
 });

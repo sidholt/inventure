@@ -4,15 +4,16 @@ import { createStore, apply, isLive } from './store.js';
 import { createSim } from './sim.js';
 import { DEFAULT_ZONES } from './facility.js';
 
-export function startSession({ base, chassis = '7', zones = DEFAULT_ZONES, seed = 7 }) {
-  const header = { type: 'facility', t: 1080, base, name: 'Demo farm', chassis, zones: zones.map(({ id, name, clearanceIn }) => ({ id, name, clearanceIn })) };
+export function startSession({ base, chassis = '7', zones = DEFAULT_ZONES, layout, seed = 7 }) {
+  const header = { type: 'facility', t: 1080, base, name: layout?.name ?? 'Demo farm', chassis,
+    ...(layout ? { layout } : { zones: zones.map(({ id, name, clearanceIn }) => ({ id, name, clearanceIn })) }) };
   const store = createStore(header), sim = createSim(header, (e) => apply(store, e), seed), ops = [];
   const act = (op) => {
     ops.push({ tick: sim.tick, op });
     if (op.type === 'repair') { const a = store.alerts.find((q) => q.id === op.alert); if (a && isLive(a) && a.status !== 'repaired') sim.repair(a); }
     apply(store, { ...op, t: store.t });
   };
-  return { store, sim, ops, act, step: () => sim.step(), save: () => ({ base, chassis, zones: header.zones, seed, tick: sim.tick, ops }) };
+  return { store, sim, ops, act, step: () => sim.step(), save: () => ({ base, chassis, zones: header.zones, layout, seed, tick: sim.tick, ops }) };
 }
 
 export function runTo(session, tick, ops = []) {

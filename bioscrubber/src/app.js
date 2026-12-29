@@ -1,9 +1,10 @@
-import { W, H, CELL_SQFT, DEFAULT_ZONES, ZW, ZH, MARGIN_IN, idx } from './facility.js';
+import { CELL_SQFT, DEFAULT_ZONES, MARGIN_IN } from './facility.js';
 import { LIMITS, apply, isLive, signedBy, zoneSummary, fromJsonl, toJsonl } from './store.js';
 import { firstBroken, toCsv } from './records.js';
 import { startSession, runTo } from './session.js';
 import { DEFAULT_PLAN, planFor, recommend } from './planner.js';
 import { RATES } from './sim.js';
+import { initSetup } from './setup.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -47,6 +48,7 @@ const LAYERS = {
   co2: { key: 'co2', lo: 800, hi: 1700, unit: 'ppm', name: 'CO₂', ends: ['800', '1,700 ppm'], note: `CO₂ at floor level. Pockets at or above ${fmt(LIMITS.co2Ppm)} ppm raise an airflow alert.` },
 };
 const probe = document.createElement('canvas').getContext('2d');
+const base = document.createElement('canvas'); // one pixel per floor cell, scaled up on the map
 let C = {}, focusAlert = null;
 function readColors() {
   const el = document.createElement('i'); document.body.append(el);
@@ -59,31 +61,37 @@ const css = (c) => `rgb(${c.join(',')})`, mix = (a, b, f) => a.map((v, k) => Mat
 const ramp = (f, base) => f < 0.5 ? mix(base, C.midc, f * 2) : mix(C.midc, C.far, f * 2 - 1);
 const pos = {}; // smoothed rover positions
 function drawMap() {
-  const cv = $('map'), wpx = cv.clientWidth; if (!wpx) return;
-  const u = wpx / W, dpr = Math.min(2, devicePixelRatio || 1), hpx = Math.round(u * H);
-  if (cv.width !== Math.round(wpx * dpr)) { cv.width = Math.round(wpx * dpr); cv.height = Math.round(hpx * dpr); cv.style.height = `${hpx}px`; }
-  const g = cv.getContext('2d'), F = S.floor, L = LAYERS[pref.layer], data = S.cells[L.key];
-  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = css(C.floor); g.fillRect(0, 0, wpx, hpx);
+  const cv = $('map'), room = $('mapwrap').clientWidth; if (!room) return;
+  const F = S.floor, { W, H } = F, wpx = Math.round(Math.min(room, 720 * W / H)), u = wpx / W, dpr = Math.min(2, devicePixelRatio || 1), hpx = Math.round(u * H);
+  if (cv.width !== Math.round(wpx * dpr) || cv.height !== Math.round(hpx * dpr)) { cv.width = Math.round(wpx * dpr); cv.height = Math.round(hpx * dpr); cv.style.width = `${wpx}px`; cv.style.height = `${hpx}px`; }
+  const g = cv.getContext('2d'), L = LAYERS[pref.layer], data = S.cells[L.key];
+  if (base.width !== W || base.height !== H) { base.width = W; base.height = H; }
+  const bg = base.getContext('2d'), pic = bg.createImageData(W, H);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
   for (let i = 0; i < W * H; i++) {
-    const x = i % W, y = (i / W) | 0, base = F.rack[i] ? C.rack : C.floor, v = data[i];
+    const under = F.rack[i] ? C.rack : C.floor, v = data[i];
     const f = v >= L.lo ? Math.min(1, (v - L.lo) / (L.hi - L.lo)) : 0;
-    if (F.wall[i]) g.fillStyle = css(C.wall); else if (f > 0) g.fillStyle = css(ramp(f, base)); else if (F.rack[i]) g.fillStyle = css(base); else continue;
-    g.fillRect(x * u, y * u, u + 0.4, u + 0.4);
+    const c = F.wall[i] ? C.wall : f > 0 ? ramp(f, under) : under, k = i * 4;
+    pic.data[k] = c[0]; pic.data[k + 1] = c[1]; pic.data[k + 2] = c[2]; pic.data[k + 3] = 255;
   }
+  bg.putImageData(pic, 0, 0); g.imageSmoothingEnabled = false; g.drawImage(base, 0, 0, wpx, hpx);
   g.textBaseline = 'middle';
   for (const z of F.zones) {
-    g.strokeStyle = css(C.safety); g.lineWidth = Math.max(1.5, u * 0.3); g.strokeRect((z.x0 + 0.35) * u, (z.y0 + 0.35) * u, (ZW - 0.7) * u, (ZH - 0.7) * u);
+    g.strokeStyle = css(C.safety); g.lineWidth = Math.max(1.5, u * 0.3); g.strokeRect((z.x0 + 0.35) * u, (z.y0 + 0.35) * u, (z.w - 0.7) * u, (z.h - 0.7) * u);
     if (!z.reach) { // hatch what the rover cannot get under
       g.save(); g.beginPath();
       z.cells.forEach((i) => { if (!F.open[i]) g.rect((i % W) * u, ((i / W) | 0) * u, u, u); });
       g.clip(); g.strokeStyle = css(C.mute); g.globalAlpha = 0.6; g.lineWidth = 1; g.beginPath();
-      for (let k = -ZH; k < ZW; k += 1.4) { g.moveTo((z.x0 + k) * u, z.y0 * u); g.lineTo((z.x0 + k + ZH) * u, (z.y0 + ZH) * u); }
+      for (let k = -z.h; k < z.w; k += 1.4) { g.moveTo((z.x0 + k) * u, z.y0 * u); g.lineTo((z.x0 + k + z.h) * u, (z.y0 + z.h) * u); }
       g.stroke(); g.restore();
     }
   }
-  // Zone names are painted in the transfer aisle, clear of the readings.
+  // On the example floor, zone names are painted in the transfer aisle, clear of the readings.
   const fs = Math.max(11, Math.min(17, u * 1.35)); g.font = `700 ${fs}px "Barlow Condensed",sans-serif`; g.fillStyle = css(C.ink);
-  for (const z of F.zones) { g.fillText(`${z.id}  ${z.name}`, (z.x0 + (z.x0 ? 20 : 0) + 1) * u, (z.y0 ? 21.15 : 18.85) * u, 17 * u); }
+  if (S.header.layout) for (const z of F.zones) {
+    let t = `${z.id}  ${z.name}`; if (g.measureText(t).width + 10 > z.w * u) t = z.id;
+    const tw = g.measureText(t).width + 10; g.fillStyle = css(C.safety); g.fillRect(z.x0 * u, z.y0 * u, tw, fs + 5); g.fillStyle = '#13211b'; g.fillText(t, z.x0 * u + 5, z.y0 * u + (fs + 5) / 2 + 1);
+  } else for (const z of F.zones) { g.fillText(`${z.id}  ${z.name}`, (z.x0 + (z.x0 ? 20 : 0) + 1) * u, (z.y0 ? 21.15 : 18.85) * u, 17 * u); }
   for (const a of S.alerts.filter(isLive)) {
     const m = Object.keys(a.members).map(Number), xs = m.map((i) => i % W), ys = m.map((i) => (i / W) | 0);
     const x0 = Math.min(...xs) - 1, x1 = Math.max(...xs) + 2, y0 = Math.min(...ys) - 1, y1 = Math.max(...ys) + 2;
@@ -94,12 +102,13 @@ function drawMap() {
   }
   for (const r of Object.values(S.rovers)) {
     const p = (pos[r.rover] ??= { x: r.x, y: r.y }); p.x += (r.x - p.x) * 0.35; p.y += (r.y - p.y) * 0.35;
-    const s = Math.max(17, u * 1.9), keep = (q, hi) => Math.max(s / 2 + 1, Math.min(hi - s / 2 - 1, q)), cx = keep((p.x + 0.5) * u, wpx), cy = keep((p.y + 0.5) * u, hpx);
+    const s = Math.max(17, Math.min(24, u * 1.9)), keep = (q, hi) => Math.max(s / 2 + 1, Math.min(hi - s / 2 - 1, q)), cx = keep((p.x + 0.5) * u, wpx), cy = keep((p.y + 0.5) * u, hpx);
     g.fillStyle = '#ffd21f'; g.strokeStyle = '#13211b'; g.lineWidth = 2; g.beginPath(); g.roundRect(cx - s / 2, cy - s / 2, s, s, 4); g.fill(); g.stroke();
     g.fillStyle = '#13211b'; g.font = '700 12px Barlow,sans-serif'; g.textAlign = 'center'; g.fillText(r.rover, cx, cy + 1); g.textAlign = 'start';
   }
 }
 function tip(ev) {
+  const { W, H, idx } = S.floor;
   const b = $('map').getBoundingClientRect(), x = Math.floor(((ev.clientX - b.left) / b.width) * W), y = Math.floor(((ev.clientY - b.top) / b.height) * H), t = $('tip');
   const i = idx(x, y), z = S.floor.zone[i];
   if (x < 0 || y < 0 || x >= W || y >= H || !z || S.floor.wall[i]) { t.hidden = true; return; }
@@ -149,20 +158,24 @@ function renderFloor() {
   $('clock').textContent = dhm(S.t);
   $('rovers').innerHTML = Object.values(S.rovers).map((r) => `<div><b>${esc(r.rover)}</b><p>${esc(STATE[r.state] ?? r.state)}${r.zone && r.state !== 'docked' && r.state !== 'returning' ? ` zone ${esc(r.zone)}` : ''}</p>${gauge('Battery', Math.round(r.battery))}${gauge('Solution', Math.round(r.clean * 100))}${gauge('Recovery', Math.round(r.dirty * 100))}</div>`).join('');
   $('zones').tBodies[0].innerHTML = S.floor.zones.map((z) => { const q = zoneSummary(S, z.id), d = (v) => v ?? '–';
-    return `<tr><td class="name"><b>${z.id}</b> ${esc(z.name)}</td><td>${q.lastClean === null ? 'Not yet' : dhm(q.lastClean)}</td><td>${d(q.before)}</td><td>${d(q.after)}</td><td>${d(q.bioNow)}</td><td>${q.humidSqft ? `${fmt(q.humidSqft)} sq ft` : 'None'}</td><td>${q.reachPct}%${q.reach ? '' : `, racks at ${z.clearanceIn} in are too low`}</td></tr>`; }).join('');
+    return `<tr><td class="name"><b>${z.id}</b> ${esc(z.name)}</td><td>${q.lastClean === null ? 'Not yet' : dhm(q.lastClean)}</td><td>${d(q.before)}</td><td>${d(q.after)}</td><td>${d(q.bioNow)}</td><td>${q.humidSqft ? `${fmt(q.humidSqft)} sq ft` : 'None'}</td><td>${q.reachPct}%${q.reach || q.reachPct === 100 ? '' : `, racks at ${z.clearanceIn} in are too low`}</td></tr>`; }).join('');
   renderAlerts();
 }
 function renderControls() {
   document.querySelectorAll('#speed button').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.s === speed));
   document.querySelectorAll('#layer button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.l === pref.layer));
-  const L = LAYERS[pref.layer]; $('mapnote').textContent = L.note;
+  const L = LAYERS[pref.layer]; $('mapnote').textContent = L.key === 'wet' && !S.floor.drain.includes(1) ? 'Water depth when a rover last passed, before it was recovered.' : L.note;
   $('scale').innerHTML = `${L.ends[0]} <i style="background:linear-gradient(90deg,${[0, 0.5, 1].map((f) => css(ramp(f, C.floor)))})"></i> ${L.ends[1]}`;
   $('speed').hidden = $('skip').hidden = !ses;
-  $('source').textContent = ses ? 'Simulated rovers and floor' : `Telemetry file: ${S.header.name}`;
+  $('source').textContent = ses ? `Simulated rovers, ${S.header.name}` : `Telemetry file: ${S.header.name}`;
 }
 
 // ---------- records ----------
 let recSig = '';
+function zoneFilter() {
+  const f = $('f-zone'), v = f.value; f.innerHTML = '<option value="">All zones</option>' + S.floor.zones.map((z) => `<option>${z.id}</option>`).join('');
+  f.value = S.floor.byId[v] ? v : '';
+}
 const KIND = { clean: 'Full clean', patrol: 'Leak patrol', incident: 'Alert closed', signoff: 'Sign-off' };
 function recText(r) {
   const b = r.body;
@@ -183,11 +196,11 @@ function renderRecords() {
     return `<article class="rec"><span class="seq">${r.seq}</span><div><h3>${KIND[b.kind]}, zone ${b.zone}</h3><small>${b.start === undefined ? dhm(b.end) : `${dhm(b.start)} to ${hm(b.end)}`}${b.rover ? `, ${esc(b.rover)}` : ''}</small>
     ${b.sterilized === false ? '<p class="hot"><b>Entered from another zone without sterilizing</b></p>' : ''}</div>
     <div><p>${esc(recText(r))}</p><code title="${r.hash}">${r.hash.slice(0, 16)}</code>${b.kind === 'clean' ? `<div class="acts">${by ? `<p class="okc"><b>Signed by ${esc(by)}</b></p>` : `<button data-sign="${r.seq}">Sign off</button>`}</div>` : ''}</div>
-    ${b.kind === 'clean' ? `<div class="maps" data-pass="${esc(b.pass)}"><div><canvas width="${ZW}" height="${ZH}"></canvas>Before</div><div><canvas width="${ZW}" height="${ZH}"></canvas>After</div></div>` : ''}</article>`; }).join('') || '<p>Nothing matches these filters.</p>';
+    ${b.kind === 'clean' ? `<div class="maps" data-pass="${esc(b.pass)}"><div><canvas></canvas>Before</div><div><canvas></canvas>After</div></div>` : ''}</article>`; }).join('') || '<p>Nothing matches these filters.</p>';
   if (list.length > 200) $('reclist').insertAdjacentHTML('beforeend', `<p class="note">Showing the newest 200 of ${list.length}. The CSV has all of them.</p>`);
   document.querySelectorAll('.maps').forEach((m) => { const p = S.passes[m.dataset.pass]; if (!p) return; const zn = S.floor.byId[p.zone];
-    [p.before, p.after].forEach((src, q) => { const g = m.querySelectorAll('canvas')[q].getContext('2d');
-      zn.cells.forEach((i, n) => { const v = src[i]; g.fillStyle = css(v === undefined ? C.mute : ramp(Math.min(1, v / 80), C.floor)); g.fillRect(n % ZW, (n / ZW) | 0, 1, 1); }); }); });
+    [p.before, p.after].forEach((src, q) => { const g = Object.assign(m.querySelectorAll('canvas')[q], { width: zn.w, height: zn.h }).getContext('2d'), { W } = S.floor;
+      zn.cells.forEach((i) => { const v = src[i]; g.fillStyle = css(v === undefined ? C.mute : ramp(Math.min(1, v / 80), C.floor)); g.fillRect((i % W) - zn.x0, ((i / W) | 0) - zn.y0, 1, 1); }); }); });
 }
 
 // ---------- fleet plan ----------
@@ -221,20 +234,26 @@ function renderPlan() {
   const rows = [['Floor reached', (p) => `${fmt(p.reached)} sq ft`], ['Left for hand cleaning', (p) => `${fmt(p.missed)} sq ft`], ['Rovers needed', (p) => p.units], ['Scrubbing time per tank', (p) => `${Math.round(p.tankMin)} min`], ['Dock trips a day, whole fleet', (p) => p.trips], ['Labor saved a month', (p) => usd(p.labor)], ['Subscription a month', (p) => usd(p.subscription)], ['Highest price labor alone pays for', (p) => `${usd(p.breakeven)} per rover`]];
   $('compare').tBodies[0].innerHTML = rows.map(([l, f]) => `<tr><td>${l}</td>${[a, b].map((p, k) => `<td class="${k === bi ? 'best' : ''}">${f(p)}</td>`).join('')}</tr>`).join('');
   $('assume').textContent = `Rovers clean every reachable square foot once a day. A 16 in squeegee at 1 ft/s nets ${RATES.cleanSqftMin} sq ft a minute after overlap and turns, using ${RATES.galPer1000Sqft} gallon per 1,000 sq ft. The 7 in body carries ${a.chassis.tankGal} gal and the 8.5 in body ${b.chassis.tankGal} gal. A dock stop takes ${RATES.serviceMin} minutes; the battery runs ${RATES.batteryMin} minutes and refills in ${RATES.chargeMin}, partly during those stops. On these figures charging, not tank size, sets the pace, so a bigger tank means fewer dock trips but no more floor per hour. A rack needs ${MARGIN_IN} in more than the chassis height. Labor saved is today's hours times the share of floor reached. These are design estimates, and the wage, hours and subscription are example figures: replace them with pilot measurements.`;
-  $('applyplan').disabled = plan.zones.length < 4;
+  const own = linked();
+  $('applyplan').textContent = own ? `Run these clearances on ${S.header.name}` : 'Run the first four zones on the example floor';
+  $('applyplan').disabled = !own && plan.zones.length < 4;
+  $('applymsg').textContent = `This restarts the simulated night with the ${best.chassis.id} in body and these clearances. The map keeps its own zone sizes.`;
   drawElev();
 }
+// True while the plan's zones were filled in from the imported floor now on the map.
+const linked = () => Boolean(S.header.layout && plan.from && plan.from === S.header.name && plan.zones.some((z) => S.floor.byId[z.id]));
 const planChanged = () => { store.set(PLAN, plan); renderPlan(); };
 
 // ---------- wiring ----------
+const VIEWS = ['floor', 'records', 'fleet', 'setup'];
 function view() {
-  const v = ['floor', 'records', 'fleet'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'floor';
-  for (const k of ['floor', 'records', 'fleet']) $(`v-${k}`).hidden = k !== v;
+  const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'floor';
+  for (const k of VIEWS) $(`v-${k}`).hidden = k !== v;
   document.querySelectorAll('nav a').forEach((a) => a.hash === `#${v}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   return v;
 }
 function render() { const v = view(); if (v === 'floor') { renderFloor(); drawMap(); } else if (v === 'records') renderRecords(); }
-function show() { render(); renderControls(); if (view() === 'fleet') renderPlan(); }
+function show() { zoneFilter(); render(); renderControls(); const v = view(); if (v === 'fleet') renderPlan(); if (v === 'setup') setup.show(); }
 addEventListener('hashchange', () => { show(); scrollTo(0, 0); });
 $('speed').onclick = (e) => { const b = e.target.closest('button'); if (b) { speed = +b.dataset.s; renderControls(); persist(); } };
 $('skip').onclick = () => { runTo(ses, ses.sim.tick + 600); persist(); render(); };
@@ -276,7 +295,7 @@ $('file').onchange = async (e) => {
   const file = e.target.files[0]; e.target.value = ''; if (!file) return;
   try { S = fromJsonl(await file.text()); ses = null; fresh(); $('filemsg').textContent = `Loaded ${fmt(S.events.length)} events from ${file.name}.`; } catch (err) { $('filemsg').textContent = `Could not load ${file.name}. ${err.message}`; }
 };
-$('reset').onclick = () => { newNight(); persist(); fresh(); $('filemsg').textContent = 'Started a new simulated night. The earlier simulated records are gone.'; };
+$('reset').onclick = () => { newNight(S.header.layout ? { layout: S.header.layout, chassis: S.header.chassis } : {}); persist(); fresh(); $('filemsg').textContent = 'Started a new simulated night. The earlier simulated records are gone.'; };
 
 $('planform').addEventListener('submit', (e) => e.preventDefault());
 $('planform').addEventListener('input', ({ target: q }) => {
@@ -287,16 +306,28 @@ $('planform').addEventListener('input', ({ target: q }) => {
 $('planform').addEventListener('change', ({ target: q }) => { if (q.dataset.p) q.value = plan[q.dataset.p]; else if (q.type === 'number') q.value = plan.zones[+q.dataset.z][q.dataset.f]; });
 $('planzones').onclick = (e) => { const k = e.target.closest('[data-rm]')?.dataset.rm; if (k !== undefined) { plan.zones.splice(+k, 1); buildPlanForm(); planChanged(); } };
 $('addzone').onclick = () => { plan.zones.push({ id: `Z${plan.zones.length}`, name: 'New zone', sqft: 10000, clearanceIn: 12 }); buildPlanForm(); planChanged(); $(`z${plan.zones.length - 1}n`).select(); };
+$('fromfloor').onclick = () => {
+  const F = S.floor, racks = F.zones.reduce((q, z) => q + z.cells.filter((i) => F.rack[i]).length, 0), all = F.zones.reduce((q, z) => q + z.cells.length, 0);
+  plan.zones = F.zones.map((z) => ({ id: z.id, name: z.name, sqft: Math.round(z.cells.length * CELL_SQFT), clearanceIn: z.clearanceIn }));
+  plan.underPct = Math.round((100 * racks) / all); plan.from = S.header.layout ? S.header.name : undefined; buildPlanForm(); planChanged();
+};
 $('resetplan').onclick = () => { plan = clonePlan(); buildPlanForm(); planChanged(); };
 $('applyplan').onclick = () => {
+  const chassis = recommend(plan).chassis.id;
+  if (linked()) {
+    const by = Object.fromEntries(plan.zones.map((z) => [z.id, z])), l = S.header.layout;
+    useFloor({ ...l, zones: l.zones.map((z) => ({ ...z, clearanceIn: by[z.id]?.clearanceIn ?? z.clearanceIn })) }, chassis); return;
+  }
   const zones = DEFAULT_ZONES.map((d, k) => ({ id: d.id, name: plan.zones[k].name.trim() || d.name, clearanceIn: plan.zones[k].clearanceIn }));
-  newNight({ zones, chassis: recommend(plan).chassis.id }); persist(); alertSig = recSig = ''; location.hash = '#floor';
+  newNight({ zones, chassis }); persist(); fresh(); location.hash = '#floor';
 };
-new ResizeObserver(() => { if (!$('v-fleet').hidden) drawElev(); else drawMap(); }).observe(document.querySelector('main'));
+new ResizeObserver(() => { if (!$('v-fleet').hidden) drawElev(); else if (!$('v-floor').hidden) drawMap(); }).observe(document.querySelector('main'));
 const retheme = () => { readColors(); recSig = ''; show(); };
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
 new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
+function useFloor(layout, chassis) { newNight({ layout, chassis }); persist(); fresh(); location.hash = '#floor'; }
+const setup = initSetup({ current: () => S.header, copy, onUse: useFloor });
 readColors(); restore(); buildPlanForm(); show();
 document.fonts?.ready.then(drawMap);
 let last = performance.now(), owed = 0, painted = 0;

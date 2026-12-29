@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Underbench floor console</title>
-<meta name="claude:search" content="Operator console for a low-profile floor-scrubbing rover fleet in indoor farms. Watch rovers on a live floor map, handle water-leak and stagnant-air alerts, sign tamper-evident cleaning records, and size a fleet against rack clearances. Green header, painted-concrete floor plan with yellow safety lines. Runs on a simulated night or a loaded telemetry file. Also: robot fleet dashboard, sanitation log, greenhouse leak monitor.">
+<meta name="claude:search" content="Operator console for a low-profile floor-scrubbing rover fleet in indoor farms. Watch rovers on a live floor map, handle water-leak and stagnant-air alerts, sign tamper-evident cleaning records, size a fleet against rack clearances, and trace a floor plan image into a map. Green header, painted-concrete floor plan with yellow safety lines. Runs on a simulated night or a loaded telemetry file. Also: robot fleet dashboard, sanitation log, greenhouse leak monitor.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -12,7 +12,7 @@
 <header>
   <div class="in">
     <b class="logo">Underbench</b>
-    <nav aria-label="Views"><a href="#floor">Floor</a><a href="#records">Records</a><a href="#fleet">Fleet plan</a></nav>
+    <nav aria-label="Views"><a href="#floor">Floor</a><a href="#records">Records</a><a href="#fleet">Fleet plan</a><a href="#setup">Map setup</a></nav>
     <p id="source"></p>
   </div>
 </header>
@@ -42,7 +42,7 @@
       <div class="top"><h1 id="rechead"></h1><div class="acts"><button id="copycsv">Copy CSV</button><button id="dlcsv" hidden>Download CSV</button><button id="printrec" hidden>Print</button></div></div>
       <p id="chain" role="status"></p>
       <div class="filters"><label>Show <select id="f-kind"><option value="">All records</option><option value="clean">Full cleans</option><option value="patrol">Leak patrols</option><option value="incident">Closed alerts</option><option value="signoff">Sign-offs</option><option value="unsigned">Cleans awaiting sign-off</option></select></label>
-        <label>Zone <select id="f-zone"><option value="">All zones</option><option>A</option><option>B</option><option>C</option><option>D</option></select></label>
+        <label>Zone <select id="f-zone"><option value="">All zones</option></select></label>
         <label>Sign as <input id="signer" maxlength="80" autocomplete="name" placeholder="Your name"></label></div>
       <p id="recmsg" class="msg" role="status"></p>
       <div id="reclist"></div>
@@ -62,15 +62,45 @@
         <form id="planform">
           <h2>Your facility</h2>
           <table class="edit"><thead><tr><th>Zone</th><th>Sq ft</th><th>Clearance, in</th><th></th></tr></thead><tbody id="planzones"></tbody></table>
-          <div class="acts"><button type="button" id="addzone">Add zone</button><button type="button" id="resetplan">Reset to example</button></div>
+          <div class="acts"><button type="button" id="addzone">Add zone</button><button type="button" id="fromfloor">Use zones from the floor map</button><button type="button" id="resetplan">Reset to example</button></div>
           <div id="planinputs"></div>
         </form>
         <div><h2>7 in against 8.5 in chassis</h2>
           <table id="compare"><thead><tr><th></th><th>7 in</th><th>8.5 in</th></tr></thead><tbody></tbody></table>
           <div class="acts"><button id="applyplan">Run the first four zones on the floor map</button></div>
-          <p class="note" id="applymsg" role="status">This restarts the simulated night with the better chassis and these clearances. The map keeps its own zone sizes.</p></div>
+          <p class="note" id="applymsg"></p></div>
       </div>
       <details><summary>What the numbers assume</summary><p id="assume"></p></details>
+    </div>
+  </section>
+  <section id="v-setup" hidden>
+    <div class="in">
+      <div class="top"><h1>Trace your floor plan</h1><div class="acts"><label class="btn go">Load plan image<input type="file" id="imgfile" accept="image/*"></label><button id="blank">Empty floor</button><button id="example">Example floor</button></div></div>
+      <p class="lede">Load a picture of your plan, set its scale, then draw zones, racks, drains, walls and docks over it. Everything snaps to the 2.5 ft grid the rovers map on.</p>
+      <div class="work">
+        <div class="mapcol">
+          <div class="maphead"><div class="seg wrap" role="group" aria-label="Drawing tool" id="tools"><button data-t="select">Select</button><button data-t="scale">Set scale</button><button data-t="zones">Zone</button><button data-t="racks">Rack</button><button data-t="drains">Drain</button><button data-t="walls">Wall</button><button data-t="docks">Dock</button></div>
+            <div class="clock"><button id="undo">Undo</button><button id="redo">Redo</button></div></div>
+          <p class="note" id="hint"></p>
+          <div id="scalebox" hidden><form id="scaleform" class="acts"><label>That line is <input id="known" type="number" min="0" max="2000" step="any" inputmode="decimal"> ft</label><button class="go">Set scale</button></form></div>
+          <div id="planwrap"><svg id="plan" tabindex="0" role="application" aria-label="Floor plan editor. With a drawing tool chosen, Enter places an item in the middle. Arrow keys move the selected item and Delete removes it."></svg></div>
+          <p id="setupmsg" class="msg" role="status"></p>
+          <label id="imgbox" class="check" hidden><input type="checkbox" id="imgon" checked> Show the plan image</label>
+        </div>
+        <aside aria-label="Floor details">
+          <h2>Floor</h2>
+          <div class="fields"><label class="wide">Name<input id="fname" maxlength="60"></label><label>Width, ft<input id="fw" type="number" min="10" step="2.5"></label><label>Length, ft<input id="fh" type="number" min="10" step="2.5"></label><label class="wide">Selected<select id="pick"></select></label></div>
+          <div id="inspect"></div>
+          <h2>Ready to use?</h2>
+          <ul id="checks"></ul>
+          <div class="fields"><label class="wide">Rover body<select id="body"><option value="7">7 in</option><option value="8.5">8.5 in</option></select></label></div>
+          <div class="acts"><button id="usefloor" class="go">Use this floor</button></div>
+          <p class="note">This starts a new simulated night on your floor and replaces the current simulated records.</p>
+        </aside>
+      </div>
+      <details><summary>Save or move a layout</summary><p>Your drawing is remembered in this browser only. Copy the layout to keep it or open it elsewhere. The plan image is not part of it.</p>
+        <div class="acts"><button id="laycopy">Copy layout</button><label class="btn">Load layout file<input type="file" id="layfile" accept=".json,.txt"></label></div>
+        <label class="paste">Or paste one<textarea id="laytext" rows="3"></textarea></label><div class="acts"><button id="laypaste">Load pasted layout</button></div></details>
     </div>
   </section>
 </main>
